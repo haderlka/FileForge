@@ -97,10 +97,9 @@ impl PreviewView {
                 dirty.store(true, Ordering::Relaxed);
                 ctx.request_repaint_after(Duration::from_millis(150));
             }
-        }) {
-            if w.watch(p, RecursiveMode::NonRecursive).is_ok() {
-                self.watcher = Some(w);
-            }
+        }) && w.watch(p, RecursiveMode::NonRecursive).is_ok()
+        {
+            self.watcher = Some(w);
         }
     }
 
@@ -191,7 +190,12 @@ fn load(p: &Path) -> Loaded {
         ));
     }
     let text = if is_utf16(sniff) {
-        let u: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = buf[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         String::from_utf16_lossy(&u)
     } else {
         String::from_utf8_lossy(buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf)).into_owned()
@@ -245,13 +249,13 @@ impl View for PreviewView {
                 if matches!(self.content, Content::Text { .. }) {
                     ui.toggle_value(&mut self.wrap, "↩").on_hover_text("Wrap lines");
                 }
-                if self.path.is_some()
+                if let Some(path) = &self.path
                     && ui
                         .add(egui::Button::new("↗").frame(false))
                         .on_hover_text("Open with default app")
                         .clicked()
                 {
-                    fsutil::shell_open(self.path.as_ref().unwrap(), &self.ctx);
+                    fsutil::shell_open(path, &self.ctx);
                 }
                 ui.add(egui::Label::new(RichText::new(label).weak()).truncate());
             });
@@ -316,10 +320,10 @@ impl View for PreviewView {
     }
 
     fn on_link(&mut self, ev: &LinkEvent) {
-        if let LinkEvent::Select(Some(p)) = ev {
-            if self.path.as_deref() != Some(p.as_path()) {
-                self.show(p.clone());
-            }
+        if let LinkEvent::Select(Some(p)) = ev
+            && self.path.as_deref() != Some(p.as_path())
+        {
+            self.show(p.clone());
         }
     }
 

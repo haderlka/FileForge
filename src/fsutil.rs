@@ -195,12 +195,12 @@ pub fn expand_input(s: &str) -> PathBuf {
         let after = &rest[start + 1..];
         if let Some(end) = after.find('%') {
             let var = &after[..end];
-            if !var.is_empty() {
-                if let Ok(v) = std::env::var(var) {
-                    out.push_str(&v);
-                    rest = &after[end + 1..];
-                    continue;
-                }
+            if !var.is_empty()
+                && let Ok(v) = std::env::var(var)
+            {
+                out.push_str(&v);
+                rest = &after[end + 1..];
+                continue;
             }
         }
         out.push('%');
@@ -410,31 +410,6 @@ pub fn trash_paths(paths: Vec<PathBuf>, done: impl FnOnce(String) + Send + 'stat
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn posix_roundtrip() {
-        assert_eq!(from_posix("/c/Users/x"), PathBuf::from("C:\\Users\\x"));
-        assert_eq!(from_posix("/mnt/d/a/b"), PathBuf::from("D:\\a\\b"));
-        assert_eq!(
-            from_posix("file://localhost/C:/Program%20Files"),
-            PathBuf::from("C:\\Program Files")
-        );
-        assert_eq!(from_posix("file://host/c/x"), PathBuf::from("C:\\x"));
-        assert_eq!(from_posix("/c"), PathBuf::from("C:\\"));
-        assert_eq!(to_posix(Path::new("C:\\Users\\x")), "/c/Users/x");
-    }
-
-    #[test]
-    fn natural() {
-        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
-        assert_eq!(natural_cmp("a", "b"), Ordering::Less);
-        assert_eq!(natural_cmp("x01", "x1"), Ordering::Equal);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Opening files with their default app
 // ---------------------------------------------------------------------------
@@ -513,6 +488,31 @@ fn shell_open_blocking(path: &Path) -> io::Result<()> {
             31 => io::Error::other("no application is associated with this file type"),
             _ => io::Error::other(format!("ShellExecute error {code}")),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posix_roundtrip() {
+        assert_eq!(from_posix("/c/Users/x"), PathBuf::from("C:\\Users\\x"));
+        assert_eq!(from_posix("/mnt/d/a/b"), PathBuf::from("D:\\a\\b"));
+        assert_eq!(
+            from_posix("file://localhost/C:/Program%20Files"),
+            PathBuf::from("C:\\Program Files")
+        );
+        assert_eq!(from_posix("file://host/c/x"), PathBuf::from("C:\\x"));
+        assert_eq!(from_posix("/c"), PathBuf::from("C:\\"));
+        assert_eq!(to_posix(Path::new("C:\\Users\\x")), "/c/Users/x");
+    }
+
+    #[test]
+    fn natural() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("a", "b"), Ordering::Less);
+        assert_eq!(natural_cmp("x01", "x1"), Ordering::Equal);
     }
 }
 

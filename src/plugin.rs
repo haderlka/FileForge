@@ -69,6 +69,8 @@ pub struct ViewCtx<'a> {
     /// True if this view has keyboard focus at the app level (last clicked).
     pub is_active: bool,
     pub config: &'a Config,
+    /// User-configurable key bindings (see `shortcuts.rs`).
+    pub shortcuts: &'a crate::shortcuts::Shortcuts,
     pub(crate) out: &'a mut Vec<AppRequest>,
 }
 

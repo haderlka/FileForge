@@ -4,6 +4,7 @@ mod app;
 mod config;
 mod fsutil;
 mod plugin;
+mod shortcuts;
 mod views;
 
 use eframe::egui;

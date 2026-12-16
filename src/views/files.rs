@@ -8,6 +8,7 @@
 
 use crate::fsutil::{self, Entry};
 use crate::plugin::{LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
+use crate::shortcuts::{Action, Shortcuts};
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, Key, Modifiers, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
@@ -143,10 +144,10 @@ impl FilesView {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }
         });
-        if let Ok(mut w) = w {
-            if w.watch(&self.path, RecursiveMode::NonRecursive).is_ok() {
-                self.watcher = Some(w);
-            }
+        if let Ok(mut w) = w
+            && w.watch(&self.path, RecursiveMode::NonRecursive).is_ok()
+        {
+            self.watcher = Some(w);
         }
     }
 
@@ -244,10 +245,10 @@ impl FilesView {
             .filter(|(_, e)| terms.iter().all(|t| e.lower.contains(t)))
             .map(|(i, _)| i)
             .collect();
-        if let Some(c) = self.cursor {
-            if c >= self.visible.len() {
-                self.cursor = self.visible.len().checked_sub(1);
-            }
+        if let Some(c) = self.cursor
+            && c >= self.visible.len()
+        {
+            self.cursor = self.visible.len().checked_sub(1);
         }
     }
 
@@ -263,10 +264,10 @@ impl FilesView {
             .filter(|e| self.selected.contains(&e.name))
             .map(|e| self.path.join(&e.name))
             .collect();
-        if v.is_empty() {
-            if let Some(e) = self.cursor.and_then(|c| self.entry_at(c)) {
-                v.push(self.path.join(&e.name));
-            }
+        if v.is_empty()
+            && let Some(e) = self.cursor.and_then(|c| self.entry_at(c))
+        {
+            v.push(self.path.join(&e.name));
         }
         v
     }
@@ -417,7 +418,7 @@ impl FilesView {
         }
     }
 
-    fn handle_keys(&mut self, ui: &egui::Ui, page: usize) {
+    fn handle_keys(&mut self, ui: &egui::Ui, page: usize, sc: &Shortcuts) {
         let events = ui.input(|i| i.events.clone());
         let n = self.visible.len();
         for ev in events {
@@ -429,35 +430,45 @@ impl FilesView {
                     ..
                 } => {
                     let cur = self.cursor;
+                    // User-configurable actions first (shortcuts.json) ...
+                    if let Some(action) = sc.action_for(key, m, false) {
+                        match action {
+                            Action::Open => {
+                                if let Some(c) = cur {
+                                    self.open(c)
+                                }
+                            }
+                            Action::Back => self.back(),
+                            Action::Forward => self.forward(),
+                            Action::Up => self.up(),
+                            Action::Refresh => self.reload(),
+                            Action::Rename => {
+                                if let Some(e) = cur.and_then(|c| self.entry_at(c)) {
+                                    self.rename = Some((e.name.clone(), e.name.clone(), false));
+                                }
+                            }
+                            Action::Delete => self.delete_selection(),
+                            Action::SelectAll => {
+                                self.selected = self.visible.iter().map(|&i| self.entries[i].name.clone()).collect();
+                            }
+                            Action::EditPath => self.address_edit = Some(self.path.to_string_lossy().into_owned()),
+                            Action::NewFolder => self.new_folder(),
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    // ... then fixed list navigation (Shift extends the selection).
+                    if m.ctrl || m.alt {
+                        continue;
+                    }
                     let ext = m.shift;
                     match key {
-                        Key::ArrowUp if m.alt => self.up(),
                         Key::ArrowDown => self.set_cursor(cur.map_or(0, |c| c + 1), ext, false),
                         Key::ArrowUp => self.set_cursor(cur.map_or(0, |c| c.saturating_sub(1)), ext, false),
                         Key::PageDown => self.set_cursor(cur.map_or(0, |c| c + page), ext, false),
                         Key::PageUp => self.set_cursor(cur.map_or(0, |c| c.saturating_sub(page)), ext, false),
                         Key::Home => self.set_cursor(0, ext, false),
                         Key::End if n > 0 => self.set_cursor(n - 1, ext, false),
-                        Key::Enter => {
-                            if let Some(c) = cur {
-                                self.open(c)
-                            }
-                        }
-                        Key::Backspace => self.up(),
-                        Key::ArrowLeft if m.alt => self.back(),
-                        Key::ArrowRight if m.alt => self.forward(),
-                        Key::F2 => {
-                            if let Some(e) = cur.and_then(|c| self.entry_at(c)) {
-                                self.rename = Some((e.name.clone(), e.name.clone(), false));
-                            }
-                        }
-                        Key::F5 => self.reload(),
-                        Key::Delete if !m.shift => self.delete_selection(),
-                        Key::A if m.command => {
-                            self.selected = self.visible.iter().map(|&i| self.entries[i].name.clone()).collect();
-                        }
-                        Key::L if m.command => self.address_edit = Some(self.path.to_string_lossy().into_owned()),
-                        Key::N if m.command && m.shift => self.new_folder(),
                         Key::Escape => {
                             if !self.filter.is_empty() {
                                 self.filter.clear();
@@ -502,26 +513,30 @@ impl FilesView {
             ui.spacing_mut().item_spacing.x = 2.0;
             if ui
                 .add_enabled(self.hist_pos > 0, egui::Button::new("⏴").frame(false))
-                .on_hover_text("Back (Alt+←)")
+                .on_hover_text(with_hint("Back", cx.shortcuts, Action::Back))
                 .clicked()
             {
                 self.back();
             }
             if ui
                 .add_enabled(self.hist_pos + 1 < self.history.len(), egui::Button::new("⏵").frame(false))
-                .on_hover_text("Forward (Alt+→)")
+                .on_hover_text(with_hint("Forward", cx.shortcuts, Action::Forward))
                 .clicked()
             {
                 self.forward();
             }
             if ui
                 .add_enabled(self.path.parent().is_some(), egui::Button::new("⏶").frame(false))
-                .on_hover_text("Up (Backspace)")
+                .on_hover_text(with_hint("Parent folder", cx.shortcuts, Action::Up))
                 .clicked()
             {
                 self.up();
             }
-            if ui.add(egui::Button::new("⟳").frame(false)).on_hover_text("Refresh (F5)").clicked() {
+            if ui
+                .add(egui::Button::new("⟳").frame(false))
+                .on_hover_text(with_hint("Refresh", cx.shortcuts, Action::Refresh))
+                .clicked()
+            {
                 self.reload();
             }
             let fav = cx.config.is_favorite(&self.path);
@@ -625,6 +640,7 @@ impl FilesView {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx<'_>, height: f32) -> Option<usize> {
+        let sc = cx.shortcuts;
         let row_h = 22.0;
         let mut clicked: Option<(usize, Modifiers)> = None;
         let mut double: Option<usize> = None;
@@ -736,7 +752,7 @@ impl FilesView {
                     clicked = Some((pos, Modifiers::NONE));
                 }
                 resp.context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, e.is_dir) {
+                    if let Some(a) = item_menu(ui, e.is_dir, sc) {
                         ctx_action = Some((pos, a));
                         ui.close();
                     }
@@ -820,30 +836,39 @@ enum CtxAction {
     Reveal,
 }
 
-fn item_menu(ui: &mut egui::Ui, is_dir: bool) -> Option<CtxAction> {
-    let mut r = None;
-    let mut b = |ui: &mut egui::Ui, label: &str, a: CtxAction| {
-        if ui.button(label).clicked() {
-            r = Some(a);
-        }
-    };
-    b(ui, "Open", CtxAction::Open);
+fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts) -> Option<CtxAction> {
+    let mut items: Vec<Option<(&str, String, CtxAction)>> = vec![Some(("Open", String::new(), CtxAction::Open))];
     if is_dir {
-        b(ui, "Open in new tab", CtxAction::OpenNewTab);
-        b(ui, "Open beside", CtxAction::OpenBeside);
-        b(ui, "Add/remove favorite", CtxAction::Favorite);
+        items.push(Some(("Open in new tab", String::new(), CtxAction::OpenNewTab)));
+        items.push(Some(("Open beside", String::new(), CtxAction::OpenBeside)));
+        items.push(Some(("Add/remove favorite", String::new(), CtxAction::Favorite)));
     }
-    b(ui, "Preview (linked)", CtxAction::Preview);
-    b(ui, "Terminal here", CtxAction::Terminal);
-    b(ui, "Search here", CtxAction::SearchHere);
-    ui.separator();
-    b(ui, "Copy           Ctrl+C", CtxAction::Copy);
-    b(ui, "Cut            Ctrl+X", CtxAction::Cut);
-    b(ui, "Copy path", CtxAction::CopyPath);
-    b(ui, "Rename         F2", CtxAction::Rename);
-    b(ui, "Delete         Del", CtxAction::Delete);
-    ui.separator();
-    b(ui, "Show in Explorer", CtxAction::Reveal);
+    items.extend([
+        Some(("Preview (linked)", String::new(), CtxAction::Preview)),
+        Some(("Terminal here", String::new(), CtxAction::Terminal)),
+        Some(("Search here", String::new(), CtxAction::SearchHere)),
+        None,
+        Some(("Copy", "Ctrl+C".to_string(), CtxAction::Copy)),
+        Some(("Cut", "Ctrl+X".to_string(), CtxAction::Cut)),
+        Some(("Copy path", String::new(), CtxAction::CopyPath)),
+        Some(("Rename", sc.hint(Action::Rename), CtxAction::Rename)),
+        Some(("Delete", sc.hint(Action::Delete), CtxAction::Delete)),
+        None,
+        Some(("Show in Explorer", String::new(), CtxAction::Reveal)),
+    ]);
+    let mut r = None;
+    for item in items {
+        match item {
+            Some((label, hint, a)) => {
+                if menu_item(ui, label, &hint).clicked() {
+                    r = Some(a);
+                }
+            }
+            None => {
+                ui.separator();
+            }
+        }
+    }
     r
 }
 
@@ -867,12 +892,12 @@ impl View for FilesView {
             self.rebuild_visible();
         }
         self.poll_loading();
-        if let Some(rx) = &self.status_rx {
-            if let Ok(msg) = rx.try_recv() {
-                self.pending_status = Some(msg);
-                self.status_rx = None;
-                self.reload();
-            }
+        if let Some(rx) = &self.status_rx
+            && let Ok(msg) = rx.try_recv()
+        {
+            self.pending_status = Some(msg);
+            self.status_rx = None;
+            self.reload();
         }
         // Debounced reload on outside changes.
         if self.dirty.load(Ordering::Relaxed) {
@@ -890,13 +915,17 @@ impl View for FilesView {
         // Background: context menu for the folder itself.
         let bg = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("bg"), Sense::click());
         let mut bg_action = None;
+        let sc = cx.shortcuts;
         bg.context_menu(|ui| {
-            if ui.button("New folder    Ctrl+Shift+N").clicked() {
+            if menu_item(ui, "New folder", &sc.hint(Action::NewFolder)).clicked() {
                 bg_action = Some(0);
                 ui.close();
             }
             let has_clip = fsutil::clipboard().lock().unwrap().is_some();
-            if ui.add_enabled(has_clip, egui::Button::new("Paste         Ctrl+V")).clicked() {
+            if ui
+                .add_enabled(has_clip, egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+                .clicked()
+            {
                 bg_action = Some(1);
                 ui.close();
             }
@@ -908,7 +937,7 @@ impl View for FilesView {
                 bg_action = Some(3);
                 ui.close();
             }
-            if ui.button("Refresh       F5").clicked() {
+            if menu_item(ui, "Refresh", &sc.hint(Action::Refresh)).clicked() {
                 bg_action = Some(4);
                 ui.close();
             }
@@ -942,7 +971,7 @@ impl View for FilesView {
         // Keyboard only when this view is active and nobody else has focus.
         let nobody_focused = ui.memory(|m| m.focused().is_none());
         if cx.is_active && nobody_focused && self.rename.is_none() && self.address_edit.is_none() {
-            self.handle_keys(ui, page);
+            self.handle_keys(ui, page, cx.shortcuts);
         }
 
         // Status bar.
@@ -1046,4 +1075,16 @@ impl ViewFactory for FilesFactory {
         v.sort_desc = state.get("desc").and_then(|d| d.as_bool()).unwrap_or(false);
         Box::new(v)
     }
+}
+
+fn with_hint(label: &str, sc: &Shortcuts, a: Action) -> String {
+    match sc.hint(a) {
+        h if h.is_empty() => label.to_string(),
+        h => format!("{label} ({h})"),
+    }
+}
+
+/// Menu entry with its (configurable) shortcut right-aligned.
+fn menu_item(ui: &mut egui::Ui, label: &str, shortcut: &str) -> egui::Response {
+    ui.add(egui::Button::new(label).shortcut_text(shortcut))
 }

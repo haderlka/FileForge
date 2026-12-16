@@ -289,10 +289,11 @@ impl View for SearchView {
         ui.horizontal(|ui| {
             ui.label(RichText::new(root_label).small().weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.job.as_ref().is_some_and(|j| !j.done.load(Ordering::Relaxed)) && ui.small_button("Stop").clicked() {
-                    if let Some(j) = &self.job {
-                        j.cancel.store(true, Ordering::Relaxed);
-                    }
+                if self.job.as_ref().is_some_and(|j| !j.done.load(Ordering::Relaxed))
+                    && ui.small_button("Stop").clicked()
+                    && let Some(j) = &self.job
+                {
+                    j.cancel.store(true, Ordering::Relaxed);
                 }
                 ui.label(RichText::new(status).small());
             });
@@ -371,31 +372,31 @@ impl View for SearchView {
         if let Some(i) = double {
             self.activate(i, cx);
         }
-        if let Some((i, a)) = menu_action {
-            if let Some(h) = self.hit(i) {
-                let folder = if h.is_dir {
-                    h.path.clone()
-                } else {
-                    h.path.parent().map(Path::to_path_buf).unwrap_or_default()
-                };
-                match a {
-                    0 => self.activate(i, cx),
-                    1 => cx.emit(LinkEvent::Select(Some(h.path.clone()))),
-                    2 => cx.open_view("files", &folder, None, Placement::Tab),
-                    _ => self.ctx.copy_text(h.path.to_string_lossy().into_owned()),
-                }
+        if let Some((i, a)) = menu_action
+            && let Some(h) = self.hit(i)
+        {
+            let folder = if h.is_dir {
+                h.path.clone()
+            } else {
+                h.path.parent().map(Path::to_path_buf).unwrap_or_default()
+            };
+            match a {
+                0 => self.activate(i, cx),
+                1 => cx.emit(LinkEvent::Select(Some(h.path.clone()))),
+                2 => cx.open_view("files", &folder, None, Placement::Tab),
+                _ => self.ctx.copy_text(h.path.to_string_lossy().into_owned()),
             }
         }
     }
 
     fn on_link(&mut self, ev: &LinkEvent) {
-        if let LinkEvent::Navigate(p) = ev {
-            if !fsutil::same_path(p, &self.root) {
-                self.root = p.clone();
-                if !self.query.trim().is_empty() {
-                    self.dirty_at = Some(Instant::now());
-                    self.ctx.request_repaint();
-                }
+        if let LinkEvent::Navigate(p) = ev
+            && !fsutil::same_path(p, &self.root)
+        {
+            self.root = p.clone();
+            if !self.query.trim().is_empty() {
+                self.dirty_at = Some(Instant::now());
+                self.ctx.request_repaint();
             }
         }
     }

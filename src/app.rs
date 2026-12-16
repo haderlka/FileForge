@@ -4,7 +4,8 @@
 use crate::config::{Config, Theme, WindowState};
 use crate::fsutil;
 use crate::plugin::{AppRequest, EmptyView, LINK_GROUPS, Placement, Registry, View, ViewCtx, ViewInit, link_color, link_menu};
-use eframe::egui::{self, Color32, Id, Key, RichText, WidgetText};
+use crate::shortcuts::{self, Action, Shortcuts};
+use eframe::egui::{self, Color32, Id, RichText, WidgetText};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, NodeIndex, NodePath, TabViewer};
 use parking_lot::Mutex;
@@ -36,6 +37,8 @@ pub struct FileForgeApp {
     drives: Arc<Mutex<Vec<PathBuf>>>,
     last_saved: String,
     last_save_check: Instant,
+    shortcuts: Shortcuts,
+    shortcut_editor: shortcuts::Editor,
 }
 
 impl FileForgeApp {
@@ -64,6 +67,8 @@ impl FileForgeApp {
             drives,
             last_saved: String::new(),
             last_save_check: Instant::now(),
+            shortcuts: Shortcuts::load(),
+            shortcut_editor: shortcuts::Editor::default(),
         };
         let restored = if app.config.settings.restore_session {
             app.restore_layout()
@@ -171,10 +176,10 @@ impl FileForgeApp {
     /// Sidebar click: send the folder to the active view, else the first file view.
     fn navigate_active(&mut self, p: PathBuf) {
         self.ctx.request_repaint();
-        if let Some((_, t)) = self.dock.find_active_focused() {
-            if t.view.navigate(&p) {
-                return;
-            }
+        if let Some((_, t)) = self.dock.find_active_focused()
+            && t.view.navigate(&p)
+        {
+            return;
         }
         for (_, t) in self.dock.iter_all_tabs_mut() {
             if t.view.kind() == "files" {
@@ -189,12 +194,11 @@ impl FileForgeApp {
 
     fn close_active(&mut self) {
         let id = self.dock.find_active_focused().map(|(_, t)| t.id);
-        if let Some(id) = id {
-            if let Some(path) = self.dock.find_tab_from(|t| t.id == id) {
-                if let Some(mut t) = self.dock.remove_tab(path) {
-                    t.view.on_close();
-                }
-            }
+        if let Some(id) = id
+            && let Some(path) = self.dock.find_tab_from(|t| t.id == id)
+            && let Some(mut t) = self.dock.remove_tab(path)
+        {
+            t.view.on_close();
         }
     }
 
@@ -307,45 +311,56 @@ impl FileForgeApp {
                 .ok()
                 .and_then(|l| l.tabs().iter().find_map(|t| t.view.current_dir()))
                 .unwrap_or_else(fsutil::home_dir);
-            if let Some(tab) = self.make_tab(&kind, &dir, extra) {
-                if let Ok(leaf) = self.dock.leaf_mut(path) {
-                    leaf.append_tab(tab);
-                }
+            if let Some(tab) = self.make_tab(&kind, &dir, extra)
+                && let Ok(leaf) = self.dock.leaf_mut(path)
+            {
+                leaf.append_tab(tab);
             }
         }
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
+    /// App-wide shortcuts. Plain ones (Ctrl+T…) only fire when no text field
+    /// or terminal has keyboard focus; Ctrl+Shift ones always fire.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.shortcut_editor.open {
+            return; // keys are being recorded
+        }
         let nothing_focused = ctx.memory(|m| m.focused().is_none());
-        let (t, w, f, term, l1, l2, l3, l4) = ctx.input(|i| {
-            let c = i.modifiers.command;
-            let ok = nothing_focused || i.modifiers.shift;
-            (
-                ok && c && i.key_pressed(Key::T),
-                ok && c && i.key_pressed(Key::W),
-                c && i.modifiers.shift && i.key_pressed(Key::F),
-                c && i.key_pressed(Key::Backtick),
-                c && i.modifiers.alt && i.key_pressed(Key::Num1),
-                c && i.modifiers.alt && i.key_pressed(Key::Num2),
-                c && i.modifiers.alt && i.key_pressed(Key::Num3),
-                c && i.modifiers.alt && i.key_pressed(Key::Num4),
-            )
+        // Take matched key presses out of the input, so the view that gets
+        // focus next (e.g. a just-opened terminal) doesn't also receive them.
+        let sc = &self.shortcuts;
+        let mut pressed: Vec<Action> = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = e
+                    && let Some(a) = sc.action_for(*key, *modifiers, true)
+                    && (nothing_focused || shortcuts::Combo::from_event(*key, *modifiers).is_strong())
+                {
+                    if !*repeat {
+                        pressed.push(a); // holding the keys doesn't repeat the action
+                    }
+                    return false;
+                }
+                true
+            })
         });
-        if t {
-            self.open_in_focused("files", None);
-        }
-        if w {
-            self.close_active();
-        }
-        if f {
-            self.open_in_focused("search", None);
-        }
-        if term {
-            self.open_in_focused("terminal", None);
-        }
-        for (hit, n) in [(l1, 1), (l2, 2), (l3, 3), (l4, 4)] {
-            if hit {
-                self.apply_layout(n);
+        for a in pressed {
+            match a {
+                Action::NewTab => self.open_in_focused("files", None),
+                Action::CloseTab => self.close_active(),
+                Action::NewTerminal => self.open_in_focused("terminal", None),
+                Action::NewSearch => self.open_in_focused("search", None),
+                Action::Layout1 => self.apply_layout(1),
+                Action::Layout2 => self.apply_layout(2),
+                Action::Layout3 => self.apply_layout(3),
+                Action::Layout4 => self.apply_layout(4),
+                _ => {}
             }
         }
     }
@@ -356,10 +371,10 @@ impl FileForgeApp {
             ui.separator();
             ui.label(RichText::new("Layout").weak());
             for (n, label, tip) in [
-                (1, "▣", "One pane (Ctrl+Alt+1)"),
-                (2, "◫", "Two side by side (Ctrl+Alt+2)"),
-                (3, "◧", "Three (Ctrl+Alt+3)"),
-                (4, "⊞", "Four, 2×2 (Ctrl+Alt+4)"),
+                (1, "▣", "One pane"),
+                (2, "◫", "Two side by side"),
+                (3, "◧", "Three"),
+                (4, "⊞", "Four, 2×2"),
             ] {
                 if ui.button(label).on_hover_text(tip).clicked() {
                     self.apply_layout(n);
@@ -380,18 +395,11 @@ impl FileForgeApp {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.config.settings.show_shortcut_hints {
-                    ui.label(
-                        RichText::new("Ctrl+T tab · Ctrl+W close · Ctrl+` terminal · Ctrl+Shift+F search")
-                            .small()
-                            .weak(),
-                    );
-                }
-                if let Some((s, t)) = &self.status {
-                    if t.elapsed() < Duration::from_secs(8) {
-                        ui.separator();
-                        ui.label(RichText::new(s).color(Color32::from_rgb(120, 190, 255)));
-                    }
+                if let Some((s, t)) = &self.status
+                    && t.elapsed() < Duration::from_secs(8)
+                {
+                    ui.separator();
+                    ui.label(RichText::new(s).color(Color32::from_rgb(120, 190, 255)));
                 }
             });
         });
@@ -433,7 +441,6 @@ impl FileForgeApp {
         if st.theme != before {
             apply_theme(ui.ctx(), st.theme);
         }
-        ui.checkbox(&mut st.show_shortcut_hints, "Show shortcut hints in toolbar");
 
         ui.separator();
         ui.label(RichText::new("Terminal").weak());
@@ -450,6 +457,12 @@ impl FileForgeApp {
                     ui.selectable_value(&mut self.config.default_shell, id.clone(), label);
                 }
             });
+
+        ui.separator();
+        if ui.button("⌨ Keyboard shortcuts…").clicked() {
+            self.shortcut_editor.open = true;
+            ui.close();
+        }
 
         ui.separator();
         ui.label(RichText::new("Startup").weak());
@@ -491,13 +504,11 @@ impl FileForgeApp {
             maximized,
         });
         w.maximized = maximized;
-        if !maximized {
-            if let (Some(outer), Some(inner)) = (vp.outer_rect, vp.inner_rect) {
-                w.x = outer.min.x;
-                w.y = outer.min.y;
-                w.width = inner.width();
-                w.height = inner.height();
-            }
+        if !maximized && let (Some(outer), Some(inner)) = (vp.outer_rect, vp.inner_rect) {
+            w.x = outer.min.x;
+            w.y = outer.min.y;
+            w.width = inner.width();
+            w.height = inner.height();
         }
         if self.config.window != Some(w) {
             self.config.window = Some(w);
@@ -624,10 +635,10 @@ impl FileForgeApp {
         if let Some(p) = nav {
             self.navigate_active(p);
         }
-        if let Some(p) = open_tab {
-            if let Some(t) = self.make_tab("files", &p, None) {
-                self.dock.push_to_focused_leaf(t);
-            }
+        if let Some(p) = open_tab
+            && let Some(t) = self.make_tab("files", &p, None)
+        {
+            self.dock.push_to_focused_leaf(t);
         }
         if let Some(p) = unfav {
             self.config.toggle_favorite(&p);
@@ -640,6 +651,7 @@ impl FileForgeApp {
 
 struct Viewer<'a> {
     config: &'a Config,
+    shortcuts: &'a Shortcuts,
     requests: &'a mut Vec<AppRequest>,
     adds: &'a mut Vec<(NodePath, String, Option<String>)>,
     variants: &'a [(String, String, Option<String>)],
@@ -669,6 +681,7 @@ impl TabViewer for Viewer<'_> {
             link: &mut tab.link,
             is_active: self.active == Some(tab.id),
             config: self.config,
+            shortcuts: self.shortcuts,
             out: self.requests,
         };
         tab.view.ui(ui, &mut cx);
@@ -701,7 +714,7 @@ impl TabViewer for Viewer<'_> {
 impl eframe::App for FileForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.shortcuts(&ctx);
+        self.handle_shortcuts(&ctx);
         self.track_window(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| {
@@ -747,6 +760,7 @@ impl eframe::App for FileForgeApp {
             let mut style = egui_dock::Style::from_egui(ui.style().as_ref());
             style.tab_bar.height = 28.0;
             let mut viewer = Viewer {
+                shortcuts: &self.shortcuts,
                 config: &self.config,
                 requests: &mut requests,
                 adds: &mut adds,
@@ -762,14 +776,15 @@ impl eframe::App for FileForgeApp {
                 .show_inside(ui, &mut viewer);
 
             // Thin accent frame around the active view when there are several panes.
-            if self.dock.main_surface().num_tabs() > 1 {
-                if let Some((rect, _)) = self.dock.find_active_focused() {
-                    ui.painter()
-                        .rect_stroke(rect, 0.0, (1.0, ui.visuals().selection.bg_fill), egui::StrokeKind::Inside);
-                }
+            if self.dock.main_surface().num_tabs() > 1
+                && let Some((rect, _)) = self.dock.find_active_focused()
+            {
+                ui.painter()
+                    .rect_stroke(rect, 0.0, (1.0, ui.visuals().selection.bg_fill), egui::StrokeKind::Inside);
             }
         });
         self.process(requests, adds);
+        self.shortcut_editor.show(&ctx, &mut self.shortcuts);
         if let Some(msg) = fsutil::take_reports().pop() {
             self.status = Some((msg, Instant::now()));
         }
@@ -777,6 +792,9 @@ impl eframe::App for FileForgeApp {
         if self.last_save_check.elapsed() > Duration::from_secs(5) {
             self.last_save_check = Instant::now();
             self.save_if_changed();
+            if self.shortcuts.reload_if_changed() {
+                self.status = Some(("Keyboard shortcuts reloaded from shortcuts.json".into(), Instant::now()));
+            }
         }
     }
 

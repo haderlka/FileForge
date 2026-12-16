@@ -2,9 +2,39 @@
 
 A fast, flexible file manager for Windows, written in Rust.
 
+## Download
+
+Grab the latest build from the repository's **Releases** page:
+
+* `FileForge-vX.Y.Z-windows-x64.zip`: the app plus README
+* `FileForge-vX.Y.Z-windows-x64.exe`: just the single executable (no installer needed)
+* `SHA256SUMS.txt`: checksums (`sha256sum -c SHA256SUMS.txt`)
+
+Builds are unsigned for now, so Windows SmartScreen may warn on first start ("More info" → "Run anyway").
+
+## Building from source
+
 ```
 cargo run --release
 ```
+
+Needs the stable Rust toolchain (MSVC) on Windows 10/11.
+
+## Releasing
+
+Every push to `main` and every pull request runs **CI** (`.github/workflows/ci.yml`): format check, clippy with warnings as errors, tests and a release build. The built `.exe` is attached to the run as an artifact for 14 days.
+
+To publish a release:
+
+1. Bump `version` in `Cargo.toml` (e.g. `0.2.0`), then run `cargo build` so `Cargo.lock` updates too.
+2. Commit, then tag and push:
+   ```
+   git tag v0.2.0
+   git push origin main v0.2.0
+   ```
+3. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches `Cargo.toml`, runs the tests, and builds. It then publishes a GitHub Release with the zip, the exe, checksums and auto-generated release notes from the commits and PRs since the last tag. Tags with a suffix (`v0.3.0-beta.1`) are marked as pre-releases.
+
+If the tag and `Cargo.toml` disagree, the release fails before building. Delete the tag (`git push --delete origin v0.2.0`), fix the version and tag again.
 
 ## Stack
 
@@ -27,8 +57,29 @@ cargo run --release
   * search → file view: selecting a hit reveals it in the linked file view
 * **Favorites** (☆ in a file view), **Recent** and **Frequent** (frecency) folders in the sidebar.
 * **Robust to outside changes**: every visible folder is watched; reloads are debounced and keep the selection. If the current folder is deleted/renamed, the view walks up to the nearest existing parent instead of breaking.
-* **No folder pollution**: nothing is ever written into folders you browse. All state is one file: `%APPDATA%\FileForge\config\state.json` (written atomically, only when something changed).
-* File ops: open, rename (F2), new folder (Ctrl+Shift+N), delete to Recycle Bin (Del), copy/cut/paste (Ctrl+C/X/V, runs in background), copy path, show in Explorer, type-ahead, natural sort, Alt+←/→ history, Backspace = up, Ctrl+L = edit path.
+* **No folder pollution**: nothing is ever written into folders you browse. All state lives in `%APPDATA%\FileForge\config\` (written atomically, only when something changed).
+* File ops: open, rename, new folder, delete to Recycle Bin, copy/cut/paste (runs in background), copy path, show in Explorer, type-ahead, natural sort, back/forward history.
+
+## Settings & keyboard shortcuts
+
+Everything is in the **FileForge ▾** menu (top left). Two files, both in `%APPDATA%\FileForge\config\`:
+
+* `state.json`: favorites, recent/frequent history, settings, window placement and the open views/tabs (restored on the next start).
+* `shortcuts.json`: key bindings. Edit them in **FileForge ▾ → Keyboard shortcuts…** (click `+`, press the keys) or by hand. Changes to the file are picked up while the app runs. An action left out keeps its default; an empty list (`"refresh": []`) disables it.
+
+| Action | Default | | Action | Default |
+|---|---|---|---|---|
+| New file tab | Ctrl+T | | Open selected | Enter |
+| Close tab | Ctrl+W | | Back / Forward | Alt+Left / Alt+Right |
+| New terminal | Ctrl+` | | Parent folder | Backspace, Alt+Up |
+| New search | Ctrl+Shift+F | | Refresh | F5 |
+| Layout 1–4 panes | Ctrl+Alt+1…4 | | Rename | F2 |
+| | | | Delete (Recycle Bin) | Delete |
+| | | | Select all | Ctrl+A |
+| | | | Edit path | Ctrl+L |
+| | | | New folder | Ctrl+Shift+N |
+
+App-wide shortcuts with only Ctrl (or Alt) apply when no text field or terminal has keyboard focus, so Ctrl+W still deletes a word in bash. **Ctrl+Shift** shortcuts work everywhere. Copy/Cut/Paste (Ctrl+C/X/V) and arrow-key navigation are fixed.
 
 ## Search: is an index needed?
 
@@ -68,7 +119,8 @@ src/
   main.rs        window setup
   app.rs         toolbar, sidebar, dock, link bus, layout presets, persistence
   plugin.rs      View / ViewFactory / Registry / LinkEvent  ← the extension API
-  config.rs      favorites, visit history (frecency), saved layout
+  config.rs      favorites, visit history (frecency), settings, window, saved layout
+  shortcuts.rs   configurable key bindings + editor
   fsutil.rs      listing, formatting, path conversion, background copy/move/trash
   views/
     files.rs     file list
@@ -83,3 +135,7 @@ src/
 * Terminal: no mouse text selection yet (Ctrl+V paste works; Ctrl+C sends interrupt).
 * Real Windows shell icons and thumbnails (currently emoji icons).
 * The persistent whole-disk index described above.
+
+## License
+
+[MIT](LICENSE)

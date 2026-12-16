@@ -527,7 +527,7 @@ impl TerminalView {
         };
 
         // Group consecutive cells with the same style into runs per line.
-        let mut line_runs: Vec<Vec<(usize, Color32, Color32, bool, String)>> = vec![Vec::new(); rows as usize];
+        let mut line_runs: Vec<Vec<Run>> = vec![Vec::new(); rows as usize];
         for cell in content.display_iter {
             let row = cell.point.line.0 + offset;
             if row < 0 || row >= rows as i32 {
@@ -539,12 +539,11 @@ impl TerminalView {
                 continue;
             }
             let mut fg = cell.fg;
-            if flags.contains(Flags::BOLD) {
-                if let AColor::Named(n) = fg {
-                    if (n as usize) < 8 {
-                        fg = AColor::Indexed(n as u8 + 8);
-                    }
-                }
+            if flags.contains(Flags::BOLD)
+                && let AColor::Named(n) = fg
+                && (n as usize) < 8
+            {
+                fg = AColor::Indexed(n as u8 + 8);
             }
             let (mut fg, mut bg) = (resolve(fg), resolve(cell.bg));
             if flags.contains(Flags::INVERSE) {
@@ -610,6 +609,9 @@ impl TerminalView {
     }
 }
 
+/// A styled stretch of one terminal line: (start column, fg, bg, underline, text).
+type Run = (usize, Color32, Color32, bool, String);
+
 /// xterm-ish default palette (dark).
 fn palette(i: usize) -> Color32 {
     const BASE: [(u8, u8, u8); 16] = [
@@ -666,12 +668,13 @@ impl View for TerminalView {
         // Shell reported a new cwd -> broadcast.
         if let Some(s) = &self.session {
             let reports: Vec<PathBuf> = std::mem::take(&mut *s.cwd_reports.lock());
-            if let Some(p) = reports.into_iter().last() {
-                if !fsutil::same_path(&p, &self.cwd) && p.is_dir() {
-                    self.cwd = p.clone();
-                    cx.emit(LinkEvent::Navigate(p.clone()));
-                    cx.visited(&p);
-                }
+            if let Some(p) = reports.into_iter().last()
+                && !fsutil::same_path(&p, &self.cwd)
+                && p.is_dir()
+            {
+                self.cwd = p.clone();
+                cx.emit(LinkEvent::Navigate(p.clone()));
+                cx.visited(&p);
             }
         }
 
@@ -732,20 +735,20 @@ impl View for TerminalView {
         // Mouse wheel scrolls the scrollback (or sends arrows in full-screen apps).
         if resp.hovered() {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
-            if dy != 0.0 {
-                if let Some(s) = &self.session {
-                    let line_h = self.font_size * 1.2;
-                    self.scroll_accum += dy / line_h;
-                    let lines = self.scroll_accum.trunc() as i32;
-                    if lines != 0 {
-                        self.scroll_accum -= lines as f32;
-                        let alt = s.term.lock().mode().contains(TermMode::ALT_SCREEN);
-                        if alt {
-                            let seq = if lines > 0 { "\x1b[A" } else { "\x1b[B" };
-                            s.write(seq.repeat(lines.unsigned_abs() as usize).as_bytes());
-                        } else {
-                            s.term.lock().scroll_display(Scroll::Delta(lines));
-                        }
+            if dy != 0.0
+                && let Some(s) = &self.session
+            {
+                let line_h = self.font_size * 1.2;
+                self.scroll_accum += dy / line_h;
+                let lines = self.scroll_accum.trunc() as i32;
+                if lines != 0 {
+                    self.scroll_accum -= lines as f32;
+                    let alt = s.term.lock().mode().contains(TermMode::ALT_SCREEN);
+                    if alt {
+                        let seq = if lines > 0 { "\x1b[A" } else { "\x1b[B" };
+                        s.write(seq.repeat(lines.unsigned_abs() as usize).as_bytes());
+                    } else {
+                        s.term.lock().scroll_display(Scroll::Delta(lines));
                     }
                 }
             }
@@ -777,10 +780,10 @@ impl View for TerminalView {
             return true;
         }
         self.cwd = p.to_path_buf();
-        if let Some(s) = &self.session {
-            if !s.exited.load(Ordering::Relaxed) {
-                s.write(cd_command(self.profile.kind, p).as_bytes());
-            }
+        if let Some(s) = &self.session
+            && !s.exited.load(Ordering::Relaxed)
+        {
+            s.write(cd_command(self.profile.kind, p).as_bytes());
         }
         true
     }

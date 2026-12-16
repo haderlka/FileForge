@@ -55,7 +55,6 @@ pub struct Settings {
     pub recent_count: usize,
     pub frequent_count: usize,
     pub sidebar_width: f32,
-    pub show_shortcut_hints: bool,
     pub theme: Theme,
 }
 
@@ -71,7 +70,6 @@ impl Default for Settings {
             recent_count: 10,
             frequent_count: 10,
             sidebar_width: 190.0,
-            show_shortcut_hints: true,
             theme: Theme::System,
         }
     }
@@ -122,7 +120,7 @@ impl Config {
 
     pub fn recent(&self, n: usize) -> Vec<PathBuf> {
         let mut v: Vec<_> = self.visits.iter().collect();
-        v.sort_by(|a, b| b.1.last.cmp(&a.1.last));
+        v.sort_by_key(|(_, visit)| std::cmp::Reverse(visit.last));
         v.into_iter().take(n).map(|(p, _)| p.clone()).collect()
     }
 
@@ -178,7 +176,13 @@ mod tests {
         let mut c = Config::default();
         c.favorites.push("D:\\x".into());
         c.settings.show_frequent = false;
-        c.window = Some(WindowState { x: 10.0, y: 20.0, width: 900.0, height: 700.0, maximized: true });
+        c.window = Some(WindowState {
+            x: 10.0,
+            y: 20.0,
+            width: 900.0,
+            height: 700.0,
+            maximized: true,
+        });
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.favorites, c.favorites);
         assert_eq!(back.settings, c.settings);
