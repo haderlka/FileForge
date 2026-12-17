@@ -7,7 +7,13 @@
 //!
 //! Views never talk to each other directly. They emit [`LinkEvent`]s through
 //! [`ViewCtx::emit`]; the app forwards them to every other view in the same
-//! link group (the coloured dot on a tab).
+//! link group (the coloured dot on a tab), together with the sender's kind,
+//! so each view decides what a link means for it. Built-in rules:
+//!
+//! * folder view <-> terminal / search: follow each other's folder
+//! * folder view -> preview: the preview shows the selected file
+//! * folder view <-> folder view: no mirroring; they become each other's
+//!   target for "copy/move to linked folder view" ([`ViewCtx::linked_folders`])
 
 use crate::config::Config;
 use eframe::egui::{self, Color32};
@@ -19,6 +25,36 @@ pub enum LinkEvent {
     Navigate(PathBuf),
     /// The sender's selected item changed (e.g. drives a linked preview).
     Select(Option<PathBuf>),
+}
+
+/// Drag-and-drop payload for files dragged inside FileForge
+/// (`egui::DragAndDrop`). Any view can accept it.
+#[derive(Clone, Debug)]
+pub struct FileDrag {
+    pub paths: Vec<PathBuf>,
+    /// Folder the items come from.
+    pub src_dir: PathBuf,
+}
+
+impl FileDrag {
+    /// Explorer's rule: move within the same drive, copy across drives;
+    /// holding Ctrl forces copy, Shift forces move. Returns true for move.
+    pub fn is_move(&self, dest: &Path, m: egui::Modifiers) -> bool {
+        if m.ctrl {
+            return false;
+        }
+        if m.shift {
+            return true;
+        }
+        let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+        root(&self.src_dir) == root(dest)
+    }
+
+    /// Whether dropping into `dest` makes sense (not into its own folder or
+    /// into one of the dragged folders).
+    pub fn accepts(&self, dest: &Path) -> bool {
+        !crate::fsutil::same_path(&self.src_dir, dest) && !self.paths.iter().any(|p| dest.starts_with(p))
+    }
 }
 
 pub const LINK_GROUPS: [(&str, Color32); 4] = [
@@ -71,6 +107,9 @@ pub struct ViewCtx<'a> {
     pub config: &'a Config,
     /// User-configurable key bindings (see `shortcuts.rs`).
     pub shortcuts: &'a crate::shortcuts::Shortcuts,
+    /// Current folders of the other folder views in this view's link group,
+    /// visible ones (active tab of their pane) first.
+    pub linked_folders: Vec<PathBuf>,
     pub(crate) out: &'a mut Vec<AppRequest>,
 }
 
@@ -121,7 +160,12 @@ impl ViewCtx<'_> {
         let link = &mut *self.link;
         ui.menu_button(egui::RichText::new(txt).color(col), |ui| link_menu(ui, link))
             .response
-            .on_hover_text("Link this view with others: views in the same colour follow each other's folder / selection");
+            .on_hover_text(
+                "Link this view with others of the same colour.\n\
+                 Folder + terminal/search: follow each other's folder.\n\
+                 Folder + preview: the preview shows the selected file.\n\
+                 Folder + folder: copy/move targets for each other (Ctrl+Shift+C / Ctrl+Shift+M).",
+            );
     }
 }
 
@@ -147,7 +191,10 @@ pub trait View {
 
     /// An event from another view in the same link group. Must NOT echo it
     /// back (the app prevents direct loops, but chains are your business).
-    fn on_link(&mut self, _ev: &LinkEvent) {}
+    ///
+    /// `from_kind` is the sender's [`View::kind`], so a view can react
+    /// differently depending on what it is linked with.
+    fn on_link(&mut self, _from_kind: &str, _ev: &LinkEvent) {}
     /// "Go to this folder" from the sidebar. Return false if unsupported.
     fn navigate(&mut self, _path: &Path) -> bool {
         false
@@ -211,4 +258,35 @@ impl View for EmptyView {
         String::new()
     }
     fn ui(&mut self, _ui: &mut egui::Ui, _cx: &mut ViewCtx<'_>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drag(src: &str, items: &[&str]) -> FileDrag {
+        FileDrag {
+            paths: items.iter().map(|i| Path::new(src).join(i)).collect(),
+            src_dir: src.into(),
+        }
+    }
+
+    #[test]
+    fn move_or_copy_like_explorer() {
+        let d = drag(r"C:\a", &["f.txt"]);
+        let none = egui::Modifiers::NONE;
+        assert!(d.is_move(Path::new(r"C:\b"), none), "same drive moves");
+        assert!(!d.is_move(Path::new(r"D:\b"), none), "other drive copies");
+        assert!(!d.is_move(Path::new(r"C:\b"), egui::Modifiers::CTRL), "Ctrl copies");
+        assert!(d.is_move(Path::new(r"D:\b"), egui::Modifiers::SHIFT), "Shift moves");
+    }
+
+    #[test]
+    fn drop_targets() {
+        let d = drag(r"C:\a", &["sub", "f.txt"]);
+        assert!(d.accepts(Path::new(r"C:\b")));
+        assert!(!d.accepts(Path::new(r"C:\a")), "own folder");
+        assert!(!d.accepts(Path::new(r"C:\a\sub")), "into itself");
+        assert!(!d.accepts(Path::new(r"C:\a\sub\deeper")), "into its own child");
+    }
 }

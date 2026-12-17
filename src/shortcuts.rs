@@ -41,10 +41,12 @@ pub enum Action {
     SelectAll,
     EditPath,
     NewFolder,
+    CopyToLinked,
+    MoveToLinked,
 }
 
 impl Action {
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 20] = [
         Action::NewTab,
         Action::CloseTab,
         Action::NewTerminal,
@@ -63,6 +65,8 @@ impl Action {
         Action::SelectAll,
         Action::EditPath,
         Action::NewFolder,
+        Action::CopyToLinked,
+        Action::MoveToLinked,
     ];
 
     /// Key used in shortcuts.json.
@@ -86,6 +90,8 @@ impl Action {
             Action::SelectAll => "select_all",
             Action::EditPath => "edit_path",
             Action::NewFolder => "new_folder",
+            Action::CopyToLinked => "copy_to_linked_view",
+            Action::MoveToLinked => "move_to_linked_view",
         }
     }
 
@@ -109,6 +115,8 @@ impl Action {
             Action::SelectAll => "Select all",
             Action::EditPath => "Edit path",
             Action::NewFolder => "New folder",
+            Action::CopyToLinked => "Copy to linked folder view",
+            Action::MoveToLinked => "Move to linked folder view",
         }
     }
 
@@ -146,6 +154,8 @@ impl Action {
             Action::SelectAll => &["Ctrl+A"],
             Action::EditPath => &["Ctrl+L"],
             Action::NewFolder => &["Ctrl+Shift+N"],
+            Action::CopyToLinked => &["Ctrl+Shift+C"],
+            Action::MoveToLinked => &["Ctrl+Shift+M"],
         }
     }
 }

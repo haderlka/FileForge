@@ -333,6 +333,47 @@ pub fn unique_target(dir: &Path, name: &str) -> PathBuf {
     unreachable!()
 }
 
+/// File types offered under "New ▸": (menu label, file name, initial content).
+pub const NEW_FILE_TYPES: &[(&str, &str, &str)] = &[
+    ("Text document", "New Text Document.txt", ""),
+    ("Markdown", "New Markdown.md", "# Title\n"),
+    ("JSON", "New JSON.json", "{\n}\n"),
+    ("YAML", "New YAML.yaml", ""),
+    ("CSV", "New CSV.csv", ""),
+    ("XML", "New XML.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
+    (
+        "HTML page",
+        "New Page.html",
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title></title>\n</head>\n<body>\n\n</body>\n</html>\n",
+    ),
+    ("CSS", "New Stylesheet.css", ""),
+    ("JavaScript", "New Script.js", ""),
+    ("Python", "New Script.py", ""),
+    ("PowerShell", "New Script.ps1", ""),
+    ("Batch file", "New Batch.bat", "@echo off\r\n"),
+];
+
+/// A free name in `dir` based on `name`: "x.txt", "x (2).txt", ...
+pub fn unique_new_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap()
+}
+
+/// Creates a new file of type `NEW_FILE_TYPES[kind]` in `dir`; never overwrites.
+pub fn create_new_file(dir: &Path, kind: usize) -> io::Result<PathBuf> {
+    let (_, name, content) = NEW_FILE_TYPES[kind];
+    let p = unique_new_name(dir, name);
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
+    io::Write::write_all(&mut f, content.as_bytes())?;
+    Ok(p)
+}
+
 pub fn unique_new_folder(dir: &Path) -> PathBuf {
     let base = dir.join("New folder");
     if !base.exists() {
@@ -491,6 +532,30 @@ fn shell_open_blocking(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Paint the native title bar dark or light to match the app theme.
+/// (Windows draws it light by default, regardless of the app's colors.)
+pub fn set_title_bar_dark(window: &impl raw_window_handle::HasWindowHandle, dark: bool) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::RawWindowHandle;
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const std::ffi::c_void, size: u32) -> i32;
+        }
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        let Ok(handle) = window.window_handle() else { return };
+        if let RawWindowHandle::Win32(h) = handle.as_raw() {
+            let value: i32 = dark.into();
+            // SAFETY: valid HWND from winit; the value outlives the call.
+            unsafe {
+                DwmSetWindowAttribute(h.hwnd.get(), DWMWA_USE_IMMERSIVE_DARK_MODE, (&value as *const i32).cast(), 4);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, dark);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +571,19 @@ mod tests {
         assert_eq!(from_posix("file://host/c/x"), PathBuf::from("C:\\x"));
         assert_eq!(from_posix("/c"), PathBuf::from("C:\\"));
         assert_eq!(to_posix(Path::new("C:\\Users\\x")), "/c/Users/x");
+    }
+
+    #[test]
+    fn new_files_never_overwrite() {
+        let dir = std::env::temp_dir().join(format!("ff_newfile_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let a = create_new_file(&dir, 0).unwrap();
+        let b = create_new_file(&dir, 0).unwrap();
+        assert_eq!(a.file_name().unwrap(), "New Text Document.txt");
+        assert_eq!(b.file_name().unwrap(), "New Text Document (2).txt");
+        let html = create_new_file(&dir, NEW_FILE_TYPES.iter().position(|t| t.0 == "HTML page").unwrap()).unwrap();
+        assert!(fs::read_to_string(html).unwrap().starts_with("<!DOCTYPE html>"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

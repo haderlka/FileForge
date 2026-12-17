@@ -16,7 +16,8 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("FileForge")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([480.0, 320.0]);
+        .with_min_inner_size([480.0, 320.0])
+        .with_icon(app::app_icon(true));
     if let Some(w) = config.window.filter(|w| w.width >= 300.0 && w.height >= 200.0) {
         viewport = viewport.with_inner_size([w.width, w.height]).with_maximized(w.maximized);
         // Skip implausible positions (e.g. a monitor that is no longer attached

@@ -1,4 +1,5 @@
-//! File preview: text (with line virtualisation), images, folder summary.
+//! File preview: text (with line virtualisation), Markdown (rendered), PDF,
+//! images (zoom/pan, many formats), folder summary.
 //! Link it to a file view and it follows the selection. Reloads when the
 //! previewed file changes on disk.
 
@@ -14,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MAX_TEXT: usize = 2 * 1024 * 1024;
-const MAX_IMAGE_SIDE: u32 = 2048;
+/// Larger images are scaled down to this (keeps zooming sharp, memory bounded).
+const MAX_IMAGE_SIDE: u32 = 4096;
 
 enum Loaded {
     Text {
@@ -23,6 +25,7 @@ enum Loaded {
         truncated: bool,
     },
     Image(egui::ColorImage, (u32, u32)),
+    Pdf(super::pdf::PdfDoc),
     Dir {
         dirs: usize,
         files: usize,
@@ -44,6 +47,7 @@ enum Content {
         tex: egui::TextureHandle,
         orig: (u32, u32),
     },
+    Pdf(super::pdf::PdfDoc),
     Dir {
         dirs: usize,
         files: usize,
@@ -62,6 +66,13 @@ pub struct PreviewView {
     watcher: Option<notify::RecommendedWatcher>,
     dirty: Arc<AtomicBool>,
     wrap: bool,
+    /// Markdown: show the source instead of the rendered page.
+    md_source: bool,
+    md_cache: egui_commonmark::CommonMarkCache,
+    /// Image zoom in screen pixels per image pixel; None = fit to the view.
+    zoom: Option<f32>,
+    /// Image offset from centred, in points.
+    pan: egui::Vec2,
 }
 
 impl PreviewView {
@@ -75,6 +86,10 @@ impl PreviewView {
             watcher: None,
             dirty: Arc::new(AtomicBool::new(false)),
             wrap: false,
+            md_source: false,
+            md_cache: Default::default(),
+            zoom: None,
+            pan: egui::Vec2::ZERO,
         };
         if let Some(p) = path {
             v.show(p);
@@ -83,6 +98,10 @@ impl PreviewView {
     }
 
     fn show(&mut self, p: PathBuf) {
+        if self.path.as_ref() != Some(&p) {
+            self.zoom = None; // new picture: start fitted
+            self.pan = egui::Vec2::ZERO;
+        }
         self.path = Some(p.clone());
         self.watch(&p);
         self.load();
@@ -109,8 +128,9 @@ impl PreviewView {
         let generation = self.generation;
         let (tx, rx) = unbounded();
         let ctx = self.ctx.clone();
+        let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let l = load(&p);
+            let l = load(&p, &ctx2);
             let _ = tx.send((generation, l));
             ctx.request_repaint();
         });
@@ -133,6 +153,7 @@ impl PreviewView {
                 let tex = self.ctx.load_texture("preview", img, egui::TextureOptions::LINEAR);
                 Content::Image { tex, orig }
             }
+            Loaded::Pdf(doc) => Content::Pdf(doc),
             Loaded::Dir { dirs, files, size } => Content::Dir { dirs, files, size },
             Loaded::Info(s) => Content::Info(s),
             Loaded::Error(s) => Content::Error(s),
@@ -140,7 +161,12 @@ impl PreviewView {
     }
 }
 
-fn load(p: &Path) -> Loaded {
+fn is_markdown(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "md" | "markdown" | "mdown" | "mkd"))
+}
+
+fn load(p: &Path, ctx: &egui::Context) -> Loaded {
     let md = match std::fs::metadata(p) {
         Ok(m) => m,
         Err(e) => return Loaded::Error(e.to_string()),
@@ -156,20 +182,16 @@ fn load(p: &Path) -> Loaded {
         };
     }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico") {
-        return match image::open(p) {
-            Ok(img) => {
-                let orig = (img.width(), img.height());
-                let img = if img.width() > MAX_IMAGE_SIDE || img.height() > MAX_IMAGE_SIDE {
-                    img.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE)
-                } else {
-                    img
-                };
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                Loaded::Image(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), orig)
-            }
-            Err(e) => Loaded::Error(format!("Cannot decode image: {e}")),
+    if ext == "pdf" {
+        return match super::pdf::PdfDoc::open(p, ctx) {
+            Ok(doc) => Loaded::Pdf(doc),
+            Err(e) => Loaded::Error(e),
+        };
+    }
+    if super::imaging::is_image(p) {
+        return match super::imaging::decode(p, MAX_IMAGE_SIDE) {
+            Ok((img, orig)) => Loaded::Image(img, orig),
+            Err(e) => Loaded::Error(e),
         };
     }
     let mut buf = Vec::with_capacity(md.len().min(MAX_TEXT as u64) as usize);
@@ -221,6 +243,103 @@ fn is_utf16(b: &[u8]) -> bool {
     b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE
 }
 
+/// Picture with zoom (wheel, about the pointer), pan (drag) and
+/// fit / actual-size toggle (double-click).
+fn image_view(ui: &mut egui::Ui, tex: &egui::TextureHandle, orig: (u32, u32), zoom: &mut Option<f32>, pan: &mut egui::Vec2) {
+    let ppp = ui.ctx().pixels_per_point();
+    let ts = tex.resolution_vec2(); // texture pixels (may be scaled down from orig)
+    let down = orig.0 as f32 / ts.x.max(1.0); // original pixels per texture pixel
+    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    // Points per texture pixel for a given zoom (screen pixels per original pixel).
+    let pts = |z: f32| z * down / ppp;
+    let fit_zoom = ((rect.width() / ts.x).min(rect.height() / ts.y) * ppp / down).min(1.0);
+    let mut z = zoom.unwrap_or(fit_zoom);
+
+    if resp.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y + i.zoom_delta().ln() * 200.0);
+        if scroll != 0.0 {
+            let new_z = (z * (scroll / 200.0).exp()).clamp(fit_zoom.min(0.05), 32.0);
+            // Keep the point under the pointer still.
+            if let Some(p) = resp.hover_pos() {
+                let c = rect.center() + *pan;
+                *pan += (p - c) * (1.0 - new_z / z);
+            }
+            z = new_z;
+            *zoom = Some(z);
+        }
+    }
+    if resp.dragged() {
+        *pan += resp.drag_delta();
+        if zoom.is_none() {
+            *zoom = Some(z);
+        }
+    }
+    if resp.double_clicked() {
+        if zoom.is_none() {
+            *zoom = Some(1.0);
+            // Zoom in on the clicked spot (it stays under the pointer).
+            if let Some(p) = resp.interact_pointer_pos() {
+                *pan = (p - rect.center()) * (1.0 - 1.0 / z);
+            }
+        } else {
+            *zoom = None;
+            *pan = egui::Vec2::ZERO;
+        }
+        z = zoom.unwrap_or(fit_zoom);
+    }
+    if zoom.is_none() {
+        *pan = egui::Vec2::ZERO;
+    }
+
+    let size = ts * pts(z);
+    // Don't let the picture be dragged out of sight.
+    let max_pan = ((size - rect.size()) * 0.5).max(egui::Vec2::ZERO) + rect.size() * 0.25;
+    *pan = pan.clamp(-max_pan, max_pan);
+    let img_rect = egui::Rect::from_center_size(rect.center() + *pan, size);
+    let painter = ui.painter_at(rect);
+    // Checkerboard behind transparent pictures.
+    let cell = 10.0;
+    let (a, b) = if ui.visuals().dark_mode {
+        (egui::Color32::from_gray(42), egui::Color32::from_gray(54))
+    } else {
+        (egui::Color32::from_gray(235), egui::Color32::from_gray(250))
+    };
+    let board = img_rect.intersect(rect);
+    painter.rect_filled(board, 0.0, a);
+    let (mut y, mut row) = (img_rect.top(), 0);
+    while y < board.bottom() {
+        let mut x = img_rect.left() + if row % 2 == 1 { cell } else { 0.0 };
+        while x < board.right() {
+            let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cell, cell)).intersect(board);
+            if r.is_positive() {
+                painter.rect_filled(r, 0.0, b);
+            }
+            x += cell * 2.0;
+        }
+        y += cell;
+        row += 1;
+    }
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    painter.image(tex.id(), img_rect, uv, egui::Color32::WHITE);
+    // Size and zoom, bottom left.
+    let info = format!("{} × {} px · {:.0} %", orig.0, orig.1, z * 100.0);
+    let galley = painter.layout_no_wrap(info, egui::FontId::proportional(11.0), ui.visuals().text_color());
+    let at = rect.left_bottom() + egui::vec2(6.0, -6.0 - galley.size().y);
+    painter.rect_filled(
+        egui::Rect::from_min_size(at, galley.size()).expand(3.0),
+        3.0,
+        ui.visuals().extreme_bg_color.gamma_multiply(0.85),
+    );
+    painter.galley(at, galley, egui::Color32::PLACEHOLDER);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(if resp.dragged() {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Grab
+        });
+    }
+}
+
 impl View for PreviewView {
     fn kind(&self) -> &'static str {
         "preview"
@@ -246,8 +365,33 @@ impl View for PreviewView {
                 .unwrap_or_else(|| "Link me to a file view to preview its selection".into());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cx.link_button(ui);
+                let md = self.path.as_deref().is_some_and(is_markdown);
                 if matches!(self.content, Content::Text { .. }) {
-                    ui.toggle_value(&mut self.wrap, "↩").on_hover_text("Wrap lines");
+                    if md {
+                        ui.toggle_value(&mut self.md_source, "</>").on_hover_text("Show Markdown source");
+                    }
+                    if !md || self.md_source {
+                        ui.toggle_value(&mut self.wrap, "↩").on_hover_text("Wrap lines");
+                    }
+                }
+                if matches!(self.content, Content::Image { .. }) {
+                    let fit = self.zoom.is_none();
+                    if ui
+                        .selectable_label(fit, "Fit")
+                        .on_hover_text("Fit to view (double-click the picture)")
+                        .clicked()
+                    {
+                        self.zoom = None;
+                        self.pan = egui::Vec2::ZERO;
+                    }
+                    if ui
+                        .selectable_label(self.zoom == Some(1.0), "1:1")
+                        .on_hover_text("Actual pixels")
+                        .clicked()
+                    {
+                        self.zoom = Some(1.0);
+                        self.pan = egui::Vec2::ZERO;
+                    }
                 }
                 if let Some(path) = &self.path
                     && ui
@@ -262,7 +406,14 @@ impl View for PreviewView {
         });
         ui.separator();
 
-        match &self.content {
+        let md = self.path.as_deref().is_some_and(is_markdown);
+        match &mut self.content {
+            Content::Pdf(doc) => doc.ui(ui),
+            Content::Text { text, .. } if md && !self.md_source => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    egui_commonmark::CommonMarkViewer::new().show(ui, &mut self.md_cache, text);
+                });
+            }
             Content::Empty => {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Nothing selected").weak()));
             }
@@ -273,7 +424,7 @@ impl View for PreviewView {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
             Content::Info(s) => {
-                ui.label(s);
+                ui.label(s.as_str());
             }
             Content::Dir { dirs, files, size } => {
                 ui.label(format!(
@@ -282,13 +433,7 @@ impl View for PreviewView {
                 ));
             }
             Content::Image { tex, orig } => {
-                let avail = ui.available_size();
-                let ts = tex.resolution_vec2();
-                let scale = (avail.x / ts.x).min(avail.y / ts.y).min(1.0);
-                ui.label(RichText::new(format!("{} × {} px", orig.0, orig.1)).small().weak());
-                ui.centered_and_justified(|ui| {
-                    ui.add(egui::Image::new((tex.id(), ts * scale)));
-                });
+                image_view(ui, tex, *orig, &mut self.zoom, &mut self.pan);
             }
             Content::Text { text, lines, truncated } => {
                 if *truncated {
@@ -319,7 +464,7 @@ impl View for PreviewView {
         }
     }
 
-    fn on_link(&mut self, ev: &LinkEvent) {
+    fn on_link(&mut self, _from_kind: &str, ev: &LinkEvent) {
         if let LinkEvent::Select(Some(p)) = ev
             && self.path.as_deref() != Some(p.as_path())
         {

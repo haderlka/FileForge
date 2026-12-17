@@ -389,7 +389,7 @@ impl View for SearchView {
         }
     }
 
-    fn on_link(&mut self, ev: &LinkEvent) {
+    fn on_link(&mut self, _from_kind: &str, ev: &LinkEvent) {
         if let LinkEvent::Navigate(p) = ev
             && !fsutil::same_path(p, &self.root)
         {

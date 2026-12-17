@@ -7,7 +7,7 @@
 //!   existing parent instead of breaking.
 
 use crate::fsutil::{self, Entry};
-use crate::plugin::{LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
+use crate::plugin::{FileDrag, LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
 use crate::shortcuts::{Action, Shortcuts};
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, Key, Modifiers, RichText, Sense};
@@ -62,6 +62,10 @@ pub struct FilesView {
     outbox: Vec<LinkEvent>,
     pending_visit: Option<PathBuf>,
     pending_status: Option<String>,
+    /// Folder of the linked folder view (copy/move target), refreshed every frame.
+    linked_target: Option<PathBuf>,
+    /// Folder row currently under a drag (drop target), if any.
+    drop_hover: Option<PathBuf>,
     status_rx: Option<Receiver<String>>,
     /// Select this name once the next listing arrives (e.g. after "new folder").
     select_after_load: Option<(String, bool)>,
@@ -96,6 +100,8 @@ impl FilesView {
             outbox: Vec::new(),
             pending_visit: None,
             pending_status: None,
+            linked_target: None,
+            drop_hover: None,
             status_rx: None,
             select_after_load: None,
         };
@@ -380,6 +386,88 @@ impl FilesView {
         fsutil::paste_into(clip.paths, self.path.clone(), clip.cut, done);
     }
 
+    /// Copy or move the selection into the linked folder view's folder.
+    fn transfer_to_linked(&mut self, cut: bool) {
+        let Some(target) = self.linked_target.clone() else {
+            self.pending_status = Some("No linked folder view: give another folder view the same 🔗 colour to copy/move into it".into());
+            return;
+        };
+        if fsutil::same_path(&target, &self.path) {
+            self.pending_status = Some("The linked folder view shows this same folder".into());
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        self.transfer(paths, target, cut);
+    }
+
+    /// The whole view is a drop target for its current folder; folder rows
+    /// (handled in `table`) take precedence. Also draws the "Move 3 items to
+    /// X" label next to the pointer while something is dragged over this view.
+    fn drop_zone(&mut self, ui: &egui::Ui, view_rect: egui::Rect) {
+        let Some(drag) = egui::DragAndDrop::payload::<FileDrag>(&self.ctx) else {
+            self.drop_hover = None;
+            return;
+        };
+        let Some(pos) = self.ctx.pointer_latest_pos().filter(|p| view_rect.contains(*p)) else {
+            return;
+        };
+        let dest = self.drop_hover.clone().unwrap_or_else(|| self.path.clone());
+        if !drag.accepts(&dest) {
+            return;
+        }
+        if self.drop_hover.is_none() {
+            // Dropping on the folder itself: outline the whole view.
+            ui.painter().rect_stroke(
+                view_rect.shrink(1.0),
+                4.0,
+                egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                egui::StrokeKind::Inside,
+            );
+            if ui.input(|i| i.pointer.any_released()) {
+                self.accept_drop(&drag, dest);
+                return;
+            }
+        }
+        let m = ui.input(|i| i.modifiers);
+        let verb = if drag.is_move(&dest, m) { "Move" } else { "Copy" };
+        let what = match drag.paths.as_slice() {
+            [one] => format!("“{}”", one.file_name().unwrap_or_default().to_string_lossy()),
+            many => format!("{} items", many.len()),
+        };
+        let to = dest
+            .file_name()
+            .map_or_else(|| dest.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+        egui::Area::new(egui::Id::unique("ff_drag_label"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pos + egui::vec2(16.0, 12.0))
+            .interactable(false)
+            .show(&self.ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(format!("{verb} {what} to “{to}”"));
+                    ui.label(RichText::new("Ctrl = copy · Shift = move · Esc = cancel").weak().small());
+                });
+            });
+    }
+
+    /// Files dropped on this view: into `dest` (this folder or a subfolder).
+    fn accept_drop(&mut self, drag: &FileDrag, dest: PathBuf) {
+        egui::DragAndDrop::clear_payload(&self.ctx); // handled; no other view takes it too
+        if !drag.accepts(&dest) {
+            return;
+        }
+        let cut = drag.is_move(&dest, self.ctx.input(|i| i.modifiers));
+        self.transfer(drag.paths.clone(), dest, cut);
+    }
+
+    /// Background copy/move with a status message when done.
+    fn transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool) {
+        let done = self.start_status_job();
+        fsutil::paste_into(paths, target, cut, done);
+    }
+
     fn delete_selection(&mut self) {
         let paths = self.selected_paths();
         if paths.is_empty() {
@@ -398,6 +486,18 @@ impl FilesView {
                 self.reload();
             }
             Err(e) => self.pending_status = Some(format!("New folder failed: {e}")),
+        }
+    }
+
+    /// New file of `fsutil::NEW_FILE_TYPES[kind]`, selected and ready to rename.
+    fn new_file(&mut self, kind: usize) {
+        match fsutil::create_new_file(&self.path, kind) {
+            Ok(p) => {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                self.select_after_load = Some((name, true));
+                self.reload();
+            }
+            Err(e) => self.pending_status = Some(format!("Create failed: {e}")),
         }
     }
 
@@ -453,6 +553,8 @@ impl FilesView {
                             }
                             Action::EditPath => self.address_edit = Some(self.path.to_string_lossy().into_owned()),
                             Action::NewFolder => self.new_folder(),
+                            Action::CopyToLinked => self.transfer_to_linked(false),
+                            Action::MoveToLinked => self.transfer_to_linked(true),
                             _ => {}
                         }
                         continue;
@@ -571,11 +673,19 @@ impl FilesView {
     }
 
     fn address_bar(&mut self, ui: &mut egui::Ui) {
-        let w = ui.available_width();
+        let w = ui.available_width().max(60.0);
         if let Some(text) = &mut self.address_edit {
             let r = ui.add(egui::TextEdit::singleline(text).desired_width(w));
             if !r.has_focus() && !r.lost_focus() {
+                // First frame in edit mode: focus and select everything, like Explorer.
                 r.request_focus();
+                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(text.chars().count()),
+                    )));
+                    st.store(ui.ctx(), r.id);
+                }
             }
             if r.lost_focus() {
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
@@ -593,54 +703,103 @@ impl FilesView {
             }
             return;
         }
-        // Breadcrumbs; clicking the empty area switches to text editing.
+
+        // Breadcrumbs: as many trailing folders as fit, the rest behind "…".
+        // Some empty space is always left over; clicking it edits the path.
+        let comps: Vec<PathBuf> = self
+            .path
+            .ancestors()
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let crumb_name = |p: &Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.to_string_lossy().trim_end_matches('\\').to_string())
+        };
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let pad = ui.spacing().button_padding.x * 2.0;
+        let text_w = |ui: &egui::Ui, s: &str| {
+            ui.painter()
+                .layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        };
+        let sep_w = text_w(ui, " › ");
+        let more_w = text_w(ui, "…") + pad + sep_w;
+        let min_free = 48.0; // always-clickable space for switching to text mode
+        let inner_w = w - 10.0; // frame margins
+        let budget = inner_w - min_free;
+        let mut used = 0.0;
+        let mut first_shown = comps.len();
+        for (i, p) in comps.iter().enumerate().rev() {
+            let cw = text_w(ui, &crumb_name(p)) + pad + sep_w;
+            let reserve = if i > 0 { more_w } else { 0.0 };
+            if first_shown < comps.len() && used + cw + reserve > budget {
+                break;
+            }
+            used += cw;
+            first_shown = i;
+        }
+
         let frame = egui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
             .corner_radius(3.0)
             .inner_margin(egui::Margin::symmetric(4, 1));
+        let mut nav = None;
         let resp = frame
             .show(ui, |ui| {
-                ui.set_width(w - 10.0);
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
+                // Never paint outside the bar, even if one folder name alone is too long.
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    let comps: Vec<PathBuf> = self
-                        .path
-                        .ancestors()
-                        .map(Path::to_path_buf)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    let mut nav = None;
-                    let skip = comps.len().saturating_sub(6);
-                    if skip > 0 {
-                        ui.label("… ›");
+                    if first_shown > 0 {
+                        ui.menu_button("…", |ui| {
+                            for p in comps[..first_shown].iter().rev() {
+                                if ui.button(format!("📁 {}", crumb_name(p))).clicked() {
+                                    nav = Some(p.clone());
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Hidden parent folders");
+                        ui.label(RichText::new(" › ").weak());
                     }
-                    for p in comps.iter().skip(skip) {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| p.to_string_lossy().trim_end_matches('\\').to_string());
-                        if ui.add(egui::Button::new(name).frame(false)).clicked() {
+                    for p in &comps[first_shown..] {
+                        let name = crumb_name(p);
+                        if ui
+                            .add(egui::Button::new(name).frame(false).truncate())
+                            .on_hover_text(p.to_string_lossy())
+                            .clicked()
+                        {
                             nav = Some(p.clone());
                         }
                         ui.label(RichText::new(" › ").weak());
                     }
-                    if let Some(p) = nav {
-                        self.go(p, true, true);
-                    }
-                    ui.allocate_response(ui.available_size(), Sense::click())
+                    let free = ui.available_size().max(egui::vec2(0.0, ui.spacing().interact_size.y));
+                    ui.allocate_response(free, Sense::click()).on_hover_cursor(egui::CursorIcon::Text)
                 })
                 .inner
             })
             .inner;
-        if resp.clicked() {
+        if let Some(p) = nav {
+            self.go(p, true, true);
+        } else if resp.clicked() {
             self.address_edit = Some(self.path.to_string_lossy().into_owned());
         }
     }
 
     fn table(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx<'_>, height: f32) -> Option<usize> {
         let sc = cx.shortcuts;
+        let linked_name = self.linked_target.as_ref().filter(|t| !fsutil::same_path(t, &self.path)).map(|t| {
+            t.file_name()
+                .map_or_else(|| t.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
+        });
         let row_h = 22.0;
         let mut clicked: Option<(usize, Modifiers)> = None;
         let mut double: Option<usize> = None;
@@ -653,7 +812,7 @@ impl FilesView {
             .id_salt("files_table")
             .striped(true)
             .resizable(true)
-            .sense(Sense::click())
+            .sense(Sense::click_and_drag())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .min_scrolled_height(0.0)
             .max_scroll_height(height)
@@ -678,6 +837,9 @@ impl FilesView {
             (format!("Type{}", arrow(SortKey::Type, self)), SortKey::Type),
         ];
         let rename_pos = self.rename.as_ref().and_then(|(o, _, _)| self.visible_pos(o));
+        let mut drag_start: Option<usize> = None;
+        let mut drop_hover: Option<PathBuf> = None;
+        let mut dropped: Option<(Arc<FileDrag>, PathBuf)> = None;
         let mut rename_done: Option<bool> = None; // Some(true)=commit, Some(false)=cancel
         let mut page_rows = 20usize;
 
@@ -743,6 +905,27 @@ impl FilesView {
                     ui.add(egui::Label::new(RichText::new(t).color(weak)).selectable(false).truncate());
                 });
                 let resp = row.response();
+                if resp.drag_started() {
+                    drag_start = Some(pos);
+                }
+                // Folder rows accept files dragged from anywhere in the app.
+                if e.is_dir
+                    && let Some(drag) = resp.dnd_hover_payload::<FileDrag>()
+                {
+                    let dest = self.path.join(&e.name);
+                    if drag.accepts(&dest) {
+                        drop_hover = Some(dest.clone());
+                        resp.ctx.layer_painter(resp.layer_id).rect_stroke(
+                            resp.rect.shrink(1.0),
+                            3.0,
+                            egui::Stroke::new(2.0, resp.ctx.global_style().visuals.selection.stroke.color),
+                            egui::StrokeKind::Inside,
+                        );
+                        if let Some(drag) = resp.dnd_release_payload::<FileDrag>() {
+                            dropped = Some((drag, dest));
+                        }
+                    }
+                }
                 if resp.double_clicked() {
                     double = Some(pos);
                 } else if resp.clicked() {
@@ -752,7 +935,7 @@ impl FilesView {
                     clicked = Some((pos, Modifiers::NONE));
                 }
                 resp.context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, e.is_dir, sc) {
+                    if let Some(a) = item_menu(ui, e.is_dir, sc, linked_name.as_deref()) {
                         ctx_action = Some((pos, a));
                         ui.close();
                     }
@@ -784,6 +967,28 @@ impl FilesView {
         if let Some((pos, a)) = ctx_action {
             self.run_action(pos, a, cx);
         }
+        if let Some(pos) = drag_start {
+            // Dragging an unselected row drags just that row, like Explorer.
+            if let Some(e) = self.entry_at(pos)
+                && !self.selected.contains(&e.name)
+            {
+                self.set_cursor(pos, false, false);
+            }
+            let paths = self.selected_paths();
+            if !paths.is_empty() {
+                egui::DragAndDrop::set_payload(
+                    &self.ctx,
+                    FileDrag {
+                        paths,
+                        src_dir: self.path.clone(),
+                    },
+                );
+            }
+        }
+        self.drop_hover = drop_hover;
+        if let Some((drag, dest)) = dropped {
+            self.accept_drop(&drag, dest);
+        }
         Some(page_rows.max(1))
     }
 
@@ -807,6 +1012,10 @@ impl FilesView {
             }
             CtxAction::Copy => self.copy_selection(false),
             CtxAction::Cut => self.copy_selection(true),
+            CtxAction::New(NewItem::Folder) => self.new_folder(),
+            CtxAction::New(NewItem::File(k)) => self.new_file(k),
+            CtxAction::CopyToLinked => self.transfer_to_linked(false),
+            CtxAction::MoveToLinked => self.transfer_to_linked(true),
             CtxAction::Rename => self.rename = Some((e.name.clone(), e.name.clone(), false)),
             CtxAction::Delete => self.delete_selection(),
             CtxAction::Favorite => cx.toggle_favorite(&dir),
@@ -820,7 +1029,40 @@ impl FilesView {
 }
 
 #[derive(Clone, Copy)]
+enum NewItem {
+    Folder,
+    File(usize),
+}
+
+/// The "New ▸" submenu (folder + common file types).
+fn new_menu(ui: &mut egui::Ui, sc: &Shortcuts) -> Option<NewItem> {
+    let mut r = None;
+    ui.menu_button("New", |ui| {
+        if menu_item(ui, "📁 Folder", &sc.hint(Action::NewFolder)).clicked() {
+            r = Some(NewItem::Folder);
+            ui.close();
+        }
+        ui.separator();
+        for (i, (label, name, _)) in fsutil::NEW_FILE_TYPES.iter().enumerate() {
+            let ext = Path::new(name)
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if ui
+                .add(egui::Button::new(format!("📄 {label}")).shortcut_text(format!(".{ext}")))
+                .clicked()
+            {
+                r = Some(NewItem::File(i));
+                ui.close();
+            }
+        }
+    });
+    r
+}
+
+#[derive(Clone, Copy)]
 enum CtxAction {
+    New(NewItem),
     Open,
     OpenNewTab,
     OpenBeside,
@@ -830,37 +1072,56 @@ enum CtxAction {
     CopyPath,
     Copy,
     Cut,
+    CopyToLinked,
+    MoveToLinked,
     Rename,
     Delete,
     Favorite,
     Reveal,
 }
 
-fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts) -> Option<CtxAction> {
-    let mut items: Vec<Option<(&str, String, CtxAction)>> = vec![Some(("Open", String::new(), CtxAction::Open))];
+/// `linked`: name of the linked folder view's folder, if there is one.
+fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts, linked: Option<&str>) -> Option<CtxAction> {
+    let s = |x: &str| x.to_string();
+    let mut items: Vec<Option<(String, String, CtxAction)>> = vec![Some((s("Open"), String::new(), CtxAction::Open))];
     if is_dir {
-        items.push(Some(("Open in new tab", String::new(), CtxAction::OpenNewTab)));
-        items.push(Some(("Open beside", String::new(), CtxAction::OpenBeside)));
-        items.push(Some(("Add/remove favorite", String::new(), CtxAction::Favorite)));
+        items.push(Some((s("Open in new tab"), String::new(), CtxAction::OpenNewTab)));
+        items.push(Some((s("Open beside"), String::new(), CtxAction::OpenBeside)));
+        items.push(Some((s("Add/remove favorite"), String::new(), CtxAction::Favorite)));
     }
     items.extend([
-        Some(("Preview (linked)", String::new(), CtxAction::Preview)),
-        Some(("Terminal here", String::new(), CtxAction::Terminal)),
-        Some(("Search here", String::new(), CtxAction::SearchHere)),
+        Some((s("Preview (linked)"), String::new(), CtxAction::Preview)),
+        Some((s("Terminal here"), String::new(), CtxAction::Terminal)),
+        Some((s("Search here"), String::new(), CtxAction::SearchHere)),
         None,
-        Some(("Copy", "Ctrl+C".to_string(), CtxAction::Copy)),
-        Some(("Cut", "Ctrl+X".to_string(), CtxAction::Cut)),
-        Some(("Copy path", String::new(), CtxAction::CopyPath)),
-        Some(("Rename", sc.hint(Action::Rename), CtxAction::Rename)),
-        Some(("Delete", sc.hint(Action::Delete), CtxAction::Delete)),
-        None,
-        Some(("Show in Explorer", String::new(), CtxAction::Reveal)),
+        Some((s("Copy"), s("Ctrl+C"), CtxAction::Copy)),
+        Some((s("Cut"), s("Ctrl+X"), CtxAction::Cut)),
     ]);
-    let mut r = None;
+    if let Some(name) = linked {
+        items.push(Some((
+            format!("Copy to “{name}”"),
+            sc.hint(Action::CopyToLinked),
+            CtxAction::CopyToLinked,
+        )));
+        items.push(Some((
+            format!("Move to “{name}”"),
+            sc.hint(Action::MoveToLinked),
+            CtxAction::MoveToLinked,
+        )));
+    }
+    items.extend([
+        Some((s("Copy path"), String::new(), CtxAction::CopyPath)),
+        Some((s("Rename"), sc.hint(Action::Rename), CtxAction::Rename)),
+        Some((s("Delete"), sc.hint(Action::Delete), CtxAction::Delete)),
+        None,
+        Some((s("Show in Explorer"), String::new(), CtxAction::Reveal)),
+    ]);
+    let mut r = new_menu(ui, sc).map(CtxAction::New);
+    ui.separator();
     for item in items {
         match item {
             Some((label, hint, a)) => {
-                if menu_item(ui, label, &hint).clicked() {
+                if menu_item(ui, &label, &hint).clicked() {
                     r = Some(a);
                 }
             }
@@ -891,6 +1152,7 @@ impl View for FilesView {
             self.show_hidden = cx.config.show_hidden;
             self.rebuild_visible();
         }
+        self.linked_target = cx.linked_folders.first().cloned();
         self.poll_loading();
         if let Some(rx) = &self.status_rx
             && let Ok(msg) = rx.try_recv()
@@ -909,6 +1171,7 @@ impl View for FilesView {
             }
         }
 
+        let view_rect = ui.max_rect();
         self.toolbar(ui, cx);
         ui.add_space(2.0);
 
@@ -916,11 +1179,9 @@ impl View for FilesView {
         let bg = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("bg"), Sense::click());
         let mut bg_action = None;
         let sc = cx.shortcuts;
+        let mut bg_new: Option<NewItem> = None;
         bg.context_menu(|ui| {
-            if menu_item(ui, "New folder", &sc.hint(Action::NewFolder)).clicked() {
-                bg_action = Some(0);
-                ui.close();
-            }
+            bg_new = new_menu(ui, sc);
             let has_clip = fsutil::clipboard().lock().unwrap().is_some();
             if ui
                 .add_enabled(has_clip, egui::Button::new("Paste").shortcut_text("Ctrl+V"))
@@ -946,9 +1207,13 @@ impl View for FilesView {
                 ui.close();
             }
         });
+        match bg_new {
+            Some(NewItem::Folder) => self.new_folder(),
+            Some(NewItem::File(k)) => self.new_file(k),
+            None => {}
+        }
         let dir = self.path.clone();
         match bg_action {
-            Some(0) => self.new_folder(),
             Some(1) => self.paste(None),
             Some(2) => cx.open_view("terminal", &dir, None, Placement::SplitBelow),
             Some(3) => cx.open_view("search", &dir, None, Placement::Tab),
@@ -967,6 +1232,8 @@ impl View for FilesView {
         } else {
             self.table(ui, cx, table_h).unwrap_or(10)
         };
+
+        self.drop_zone(ui, view_rect);
 
         // Keyboard only when this view is active and nobody else has focus.
         let nobody_focused = ui.memory(|m| m.focused().is_none());
@@ -1008,7 +1275,12 @@ impl View for FilesView {
         }
     }
 
-    fn on_link(&mut self, ev: &LinkEvent) {
+    fn on_link(&mut self, from_kind: &str, ev: &LinkEvent) {
+        if from_kind == "files" {
+            // Two linked folder views don't mirror each other; they are copy/move
+            // targets for each other instead (see ViewCtx::linked_folders).
+            return;
+        }
         match ev {
             LinkEvent::Navigate(p) => {
                 if !fsutil::same_path(p, &self.path) && p.is_dir() {

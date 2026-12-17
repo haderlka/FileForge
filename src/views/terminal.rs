@@ -769,7 +769,7 @@ impl View for TerminalView {
         }
     }
 
-    fn on_link(&mut self, ev: &LinkEvent) {
+    fn on_link(&mut self, _from_kind: &str, ev: &LinkEvent) {
         if let LinkEvent::Navigate(p) = ev {
             self.navigate(p);
         }

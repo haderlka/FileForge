@@ -1,4 +1,6 @@
 pub mod files;
+pub mod imaging;
+pub mod pdf;
 pub mod preview;
 pub mod search;
 pub mod terminal;

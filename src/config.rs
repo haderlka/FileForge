@@ -80,7 +80,12 @@ fn now() -> u64 {
 }
 
 impl Config {
+    /// `%APPDATA%\FileForge\config\state.json`, or inside `FILEFORGE_CONFIG_DIR`
+    /// when set (portable use, or a throwaway profile for testing).
     pub fn file() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("FILEFORGE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+            return Some(PathBuf::from(dir).join("state.json"));
+        }
         directories::ProjectDirs::from("", "", "FileForge").map(|d| d.config_dir().join("state.json"))
     }
 

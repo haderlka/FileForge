@@ -39,6 +39,8 @@ pub struct FileForgeApp {
     last_save_check: Instant,
     shortcuts: Shortcuts,
     shortcut_editor: shortcuts::Editor,
+    /// Dark/light state last applied to the native title bar.
+    title_bar_dark: Option<bool>,
 }
 
 impl FileForgeApp {
@@ -69,6 +71,7 @@ impl FileForgeApp {
             last_save_check: Instant::now(),
             shortcuts: Shortcuts::load(),
             shortcut_editor: shortcuts::Editor::default(),
+            title_bar_dark: None,
         };
         let restored = if app.config.settings.restore_session {
             app.restore_layout()
@@ -164,7 +167,12 @@ impl FileForgeApp {
 
     fn open_in_focused(&mut self, kind: &str, extra: Option<String>) {
         let dir = self.active_dir();
-        if let Some(t) = self.make_tab(kind, &dir, extra) {
+        self.open_tab_at(kind, &dir, extra);
+    }
+
+    /// New tab of `kind` at `dir` in the focused pane.
+    fn open_tab_at(&mut self, kind: &str, dir: &Path, extra: Option<String>) {
+        if let Some(t) = self.make_tab(kind, dir, extra) {
             if self.dock.iter_all_tabs().count() == 0 {
                 self.dock = DockState::new(vec![t]);
             } else {
@@ -249,11 +257,15 @@ impl FileForgeApp {
         for req in requests {
             match req {
                 AppRequest::Link { from, ev } => {
-                    let group = self.dock.iter_all_tabs().find(|(_, t)| t.id == from).and_then(|(_, t)| t.link);
-                    if let Some(g) = group {
+                    let sender = self
+                        .dock
+                        .iter_all_tabs()
+                        .find(|(_, t)| t.id == from)
+                        .map(|(_, t)| (t.link, t.view.kind()));
+                    if let Some((Some(g), from_kind)) = sender {
                         for (_, t) in self.dock.iter_all_tabs_mut() {
                             if t.id != from && t.link == Some(g) {
-                                t.view.on_link(&ev);
+                                t.view.on_link(from_kind, &ev);
                             }
                         }
                         self.ctx.request_repaint();
@@ -483,7 +495,7 @@ impl FileForgeApp {
         {
             self.save_if_changed();
             if let Some(dir) = Config::file().and_then(|f| f.parent().map(Path::to_path_buf)) {
-                fsutil::shell_open(&dir, ui.ctx());
+                self.open_tab_at("files", &dir, None);
             }
             ui.close();
         }
@@ -656,6 +668,9 @@ struct Viewer<'a> {
     adds: &'a mut Vec<(NodePath, String, Option<String>)>,
     variants: &'a [(String, String, Option<String>)],
     active: Option<u64>,
+    /// (tab id, link group, current folder) of every linked folder view,
+    /// visible ones first.
+    folder_peers: &'a [(u64, u8, PathBuf)],
 }
 
 impl TabViewer for Viewer<'_> {
@@ -676,12 +691,22 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        let linked_folders = match tab.link {
+            Some(g) => self
+                .folder_peers
+                .iter()
+                .filter(|(id, pg, _)| *id != tab.id && *pg == g)
+                .map(|(_, _, d)| d.clone())
+                .collect(),
+            None => Vec::new(),
+        };
         let mut cx = ViewCtx {
             tab_id: tab.id,
             link: &mut tab.link,
             is_active: self.active == Some(tab.id),
             config: self.config,
             shortcuts: self.shortcuts,
+            linked_folders,
             out: self.requests,
         };
         tab.view.ui(ui, &mut cx);
@@ -712,8 +737,17 @@ impl TabViewer for Viewer<'_> {
 }
 
 impl eframe::App for FileForgeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Keep the Windows title bar in step with the theme (also when
+        // "System" follows a Windows dark/light switch). The first frame
+        // runs before the window is shown, so there is no white flash.
+        let dark = ui.visuals().dark_mode;
+        if self.title_bar_dark != Some(dark) {
+            self.title_bar_dark = Some(dark);
+            fsutil::set_title_bar_dark(frame, dark);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(app_icon(dark))));
+        }
         self.handle_shortcuts(&ctx);
         self.track_window(&ctx);
 
@@ -759,7 +793,9 @@ impl eframe::App for FileForgeApp {
             }
             let mut style = egui_dock::Style::from_egui(ui.style().as_ref());
             style.tab_bar.height = 28.0;
+            let folder_peers = folder_peers(&self.dock);
             let mut viewer = Viewer {
+                folder_peers: &folder_peers,
                 shortcuts: &self.shortcuts,
                 config: &self.config,
                 requests: &mut requests,
@@ -839,6 +875,31 @@ fn setup_style(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
         s.interaction.tooltip_delay = 0.4;
     });
+}
+
+/// Every linked folder view as (tab id, link group, folder), the ones that are
+/// the shown tab of their pane first (those are the obvious copy/move targets).
+fn folder_peers(dock: &DockState<Tab>) -> Vec<(u64, u8, PathBuf)> {
+    let mut v: Vec<(bool, u64, u8, PathBuf)> = Vec::new();
+    for (_, leaf) in dock.iter_leaves() {
+        for (i, t) in leaf.tabs.iter().enumerate() {
+            if let (Some(g), "files", Some(dir)) = (t.link, t.view.kind(), t.view.current_dir()) {
+                v.push((i == leaf.active.0, t.id, g, dir));
+            }
+        }
+    }
+    v.sort_by_key(|(shown, ..)| !*shown);
+    v.into_iter().map(|(_, id, g, d)| (id, g, d)).collect()
+}
+
+/// The window/taskbar icon: white folder on black for dark mode, inverted for light.
+pub fn app_icon(dark: bool) -> Arc<egui::IconData> {
+    let png: &[u8] = if dark {
+        include_bytes!("../assets/icon_dark.png")
+    } else {
+        include_bytes!("../assets/icon_light.png")
+    };
+    Arc::new(eframe::icon_data::from_png_bytes(png).expect("bundled icon is a valid PNG"))
 }
 
 fn apply_theme(ctx: &egui::Context, t: Theme) {

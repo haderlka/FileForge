@@ -49,15 +49,18 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 ## Features (v0.1)
 
 * **Layouts**: 1 / 2 / 3 / 4 panes from the toolbar (Ctrl+Alt+1…4), or drag any tab to any edge to split freely. Every pane has tabs (`+` button, Ctrl+T, Ctrl+W).
-* **View types**: Files, Preview (text / images / folder summary), Terminal (one entry per detected shell), Search.
-* **Linked views**: give views the same link colour (🔗 button or right-click a tab). Linked views follow each other:
-  * file view ↔ file view: same folder
+* **View types**: Files, Preview (text, rendered Markdown, PDF, images, folder summary), Terminal (one entry per detected shell), Search.
+* **Preview**: pictures with zoom (mouse wheel), pan (drag), Fit / 1:1 and double-click to toggle. Photos are turned upright, and besides PNG, JPEG, GIF, BMP, WebP and ICO it shows everything Windows' own decoders can: TIFF, HEIC/HEIF, AVIF, JPEG XR and camera RAW (HEIC/AVIF need Microsoft's free Store extensions, which most PCs have). Markdown is rendered (`</>` shows the source). PDFs use the renderer built into Windows 10/11, so nothing extra is installed; only the pages on screen are rendered, so large PDFs open instantly.
+* **Linked views**: give views the same link colour (🔗 button or right-click a tab). What a link does depends on the two views:
+  * file view ↔ file view: no mirroring. Each is the other's target for **Copy to linked view** (Ctrl+Shift+C) and **Move to linked view** (Ctrl+Shift+M), also in the right-click menu. If several folder views share the colour, the one showing in its pane wins.
   * file view ↔ terminal: `cd` in Git Bash/PowerShell/cmd moves the file view, navigating the file view `cd`s the shell (shells report their folder with the standard OSC 7 escape, injected via a prompt hook; your own prompt/profile is kept)
   * file view → preview: preview shows the selected file
   * search → file view: selecting a hit reveals it in the linked file view
 * **Favorites** (☆ in a file view), **Recent** and **Frequent** (frecency) folders in the sidebar.
 * **Robust to outside changes**: every visible folder is watched; reloads are debounced and keep the selection. If the current folder is deleted/renamed, the view walks up to the nearest existing parent instead of breaking.
 * **No folder pollution**: nothing is ever written into folders you browse. All state lives in `%APPDATA%\FileForge\config\` (written atomically, only when something changed).
+* **Drag and drop** between file views and onto folders: within the same drive it moves, across drives it copies (like Explorer). Hold Ctrl to copy or Shift to move; Esc cancels. A label next to the pointer says what will happen.
+* **New ▸** in the right-click menu: folder, text, Markdown, JSON, YAML, CSV, XML, HTML, CSS, JavaScript, Python, PowerShell or batch file. The new item gets a free name and opens for renaming.
 * File ops: open, rename, new folder, delete to Recycle Bin, copy/cut/paste (runs in background), copy path, show in Explorer, type-ahead, natural sort, back/forward history.
 
 ## Settings & keyboard shortcuts
@@ -78,6 +81,8 @@ Everything is in the **FileForge ▾** menu (top left). Two files, both in `%APP
 | | | | Select all | Ctrl+A |
 | | | | Edit path | Ctrl+L |
 | | | | New folder | Ctrl+Shift+N |
+| | | | Copy to linked view | Ctrl+Shift+C |
+| | | | Move to linked view | Ctrl+Shift+M |
 
 App-wide shortcuts with only Ctrl (or Alt) apply when no text field or terminal has keyboard focus, so Ctrl+W still deletes a word in bash. **Ctrl+Shift** shortcuts work everywhere. Copy/Cut/Paste (Ctrl+C/X/V) and arrow-key navigation are fixed.
 
@@ -103,12 +108,12 @@ impl View for MyView {
     fn kind(&self) -> &'static str { "my-view" }
     fn title(&self) -> String { "My view".into() }
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx<'_>) { /* draw */ }
-    fn on_link(&mut self, ev: &LinkEvent) { /* react to linked views */ }
+    fn on_link(&mut self, from_kind: &str, ev: &LinkEvent) { /* react to linked views */ }
 }
 // + a ViewFactory, then: registry.register(Box::new(MyFactory));
 ```
 
-Views talk only through `LinkEvent`s (`Navigate`, `Select`) and `ViewCtx` (open other views, status, favorites), so plugins stay decoupled.
+Views talk only through `LinkEvent`s (`Navigate`, `Select`, delivered with the sender's kind so each view decides what a link means for it) and `ViewCtx` (open other views, status, favorites, linked folders), so plugins stay decoupled. Files dragged inside the app carry a `FileDrag` payload any view can accept.
 
 Today plugins are compiled in (a crate plus one `register` line). The intended route for third-party plugins without recompiling is **WebAssembly** (wasmtime/extism): sandboxed, any language, and a stable ABI. They would get a small UI description API plus the same event bus. Native Rust `dylib` plugins aren't planned, because Rust has no stable ABI and egui types can't safely cross DLL boundaries.
 
@@ -124,7 +129,9 @@ src/
   fsutil.rs      listing, formatting, path conversion, background copy/move/trash
   views/
     files.rs     file list
-    preview.rs   preview
+    preview.rs   preview (text, Markdown, pictures with zoom, folders)
+    imaging.rs   picture decoding: image crate + Windows Imaging Component
+    pdf.rs       PDF pages via Windows.Data.Pdf, rendered on demand
     terminal.rs  terminal + shell detection + OSC 7 cwd tracking
     search.rs    parallel name search
 ```
