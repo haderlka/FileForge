@@ -39,6 +39,7 @@ pub struct FileForgeApp {
     last_save_check: Instant,
     shortcuts: Shortcuts,
     shortcut_editor: shortcuts::Editor,
+    new_types_editor: crate::new_types_editor::Editor,
     /// Dark/light state last applied to the native title bar.
     title_bar_dark: Option<bool>,
 }
@@ -71,6 +72,7 @@ impl FileForgeApp {
             last_save_check: Instant::now(),
             shortcuts: Shortcuts::load(),
             shortcut_editor: shortcuts::Editor::default(),
+            new_types_editor: Default::default(),
             title_bar_dark: None,
         };
         let restored = if app.config.settings.restore_session {
@@ -475,6 +477,14 @@ impl FileForgeApp {
             self.shortcut_editor.open = true;
             ui.close();
         }
+        if ui
+            .button("📄 New file types…")
+            .on_hover_text("Edit the file types under New ▸ in the right-click menu")
+            .clicked()
+        {
+            self.new_types_editor.open = true;
+            ui.close();
+        }
 
         ui.separator();
         ui.label(RichText::new("Startup").weak());
@@ -821,6 +831,7 @@ impl eframe::App for FileForgeApp {
         });
         self.process(requests, adds);
         self.shortcut_editor.show(&ctx, &mut self.shortcuts);
+        self.new_types_editor.show(&ctx, &mut self.config.settings.new_file_types);
         if let Some(msg) = fsutil::take_reports().pop() {
             self.status = Some((msg, Instant::now()));
         }

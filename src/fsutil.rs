@@ -333,26 +333,6 @@ pub fn unique_target(dir: &Path, name: &str) -> PathBuf {
     unreachable!()
 }
 
-/// File types offered under "New ▸": (menu label, file name, initial content).
-pub const NEW_FILE_TYPES: &[(&str, &str, &str)] = &[
-    ("Text document", "New Text Document.txt", ""),
-    ("Markdown", "New Markdown.md", "# Title\n"),
-    ("JSON", "New JSON.json", "{\n}\n"),
-    ("YAML", "New YAML.yaml", ""),
-    ("CSV", "New CSV.csv", ""),
-    ("XML", "New XML.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
-    (
-        "HTML page",
-        "New Page.html",
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title></title>\n</head>\n<body>\n\n</body>\n</html>\n",
-    ),
-    ("CSS", "New Stylesheet.css", ""),
-    ("JavaScript", "New Script.js", ""),
-    ("Python", "New Script.py", ""),
-    ("PowerShell", "New Script.ps1", ""),
-    ("Batch file", "New Batch.bat", "@echo off\r\n"),
-];
-
 /// A free name in `dir` based on `name`: "x.txt", "x (2).txt", ...
 pub fn unique_new_name(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
@@ -365,12 +345,20 @@ pub fn unique_new_name(dir: &Path, name: &str) -> PathBuf {
     (2..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap()
 }
 
-/// Creates a new file of type `NEW_FILE_TYPES[kind]` in `dir`; never overwrites.
-pub fn create_new_file(dir: &Path, kind: usize) -> io::Result<PathBuf> {
-    let (_, name, content) = NEW_FILE_TYPES[kind];
-    let p = unique_new_name(dir, name);
+/// Creates a new file of type `t` in `dir` (its text, or a copy of its
+/// template file); never overwrites anything.
+pub fn create_new_file(dir: &Path, t: &crate::config::NewFileType) -> io::Result<PathBuf> {
+    if let Some(problem) = t.problem() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("“{}”: {problem}", t.label)));
+    }
+    let p = unique_new_name(dir, t.file_name.trim());
     let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&p)?;
-    io::Write::write_all(&mut f, content.as_bytes())?;
+    match t.template.as_ref().filter(|t| !t.as_os_str().is_empty()) {
+        Some(template) => {
+            io::copy(&mut fs::File::open(template)?, &mut f)?;
+        }
+        None => io::Write::write_all(&mut f, t.content.as_bytes())?,
+    }
     Ok(p)
 }
 
@@ -577,12 +565,34 @@ mod tests {
     fn new_files_never_overwrite() {
         let dir = std::env::temp_dir().join(format!("ff_newfile_{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let a = create_new_file(&dir, 0).unwrap();
-        let b = create_new_file(&dir, 0).unwrap();
+        let types = crate::config::NewFileType::defaults();
+        let a = create_new_file(&dir, &types[0]).unwrap();
+        let b = create_new_file(&dir, &types[0]).unwrap();
         assert_eq!(a.file_name().unwrap(), "New Text Document.txt");
         assert_eq!(b.file_name().unwrap(), "New Text Document (2).txt");
-        let html = create_new_file(&dir, NEW_FILE_TYPES.iter().position(|t| t.0 == "HTML page").unwrap()).unwrap();
+        let html = create_new_file(&dir, types.iter().find(|t| t.label == "HTML page").unwrap()).unwrap();
         assert!(fs::read_to_string(html).unwrap().starts_with("<!DOCTYPE html>"));
+
+        // A template file is copied as-is, under the configured name.
+        let template = dir.join("template.bin");
+        fs::write(&template, [1u8, 2, 3]).unwrap();
+        let custom = crate::config::NewFileType {
+            label: "Word document".into(),
+            file_name: "New Document.docx".into(),
+            content: String::new(),
+            template: Some(template),
+        };
+        let doc = create_new_file(&dir, &custom).unwrap();
+        assert_eq!(doc.file_name().unwrap(), "New Document.docx");
+        assert_eq!(fs::read(&doc).unwrap(), [1, 2, 3]);
+
+        // Bad names are refused, nothing is created outside `dir`.
+        let bad = crate::config::NewFileType {
+            label: "x".into(),
+            file_name: "..\\escape.txt".into(),
+            ..Default::default()
+        };
+        assert!(create_new_file(&dir, &bad).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 

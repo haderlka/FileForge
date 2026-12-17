@@ -43,6 +43,78 @@ pub enum Theme {
     Light,
 }
 
+/// An entry of the right-click "New ▸" menu.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct NewFileType {
+    /// Menu text, e.g. "Text document".
+    pub label: String,
+    /// Name of the created file, e.g. "New Text Document.txt" (made unique).
+    pub file_name: String,
+    /// Initial text of the file (ignored when `template` is set).
+    pub content: String,
+    /// Optional file to copy instead, e.g. an empty Word document you saved
+    /// yourself. Lets the menu create any file type.
+    pub template: Option<PathBuf>,
+}
+
+impl NewFileType {
+    fn new(label: &str, file_name: &str, content: &str) -> Self {
+        Self {
+            label: label.into(),
+            file_name: file_name.into(),
+            content: content.into(),
+            template: None,
+        }
+    }
+
+    /// The built-in list.
+    pub fn defaults() -> Vec<Self> {
+        vec![
+            Self::new("Text document", "New Text Document.txt", ""),
+            Self::new("Markdown", "New Markdown.md", "# Title\n"),
+            Self::new("JSON", "New JSON.json", "{\n}\n"),
+            Self::new("YAML", "New YAML.yaml", ""),
+            Self::new("CSV", "New CSV.csv", ""),
+            Self::new("XML", "New XML.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
+            Self::new(
+                "HTML page",
+                "New Page.html",
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title></title>\n</head>\n<body>\n\n</body>\n</html>\n",
+            ),
+            Self::new("CSS", "New Stylesheet.css", ""),
+            Self::new("JavaScript", "New Script.js", ""),
+            Self::new("Python", "New Script.py", ""),
+            Self::new("PowerShell", "New Script.ps1", ""),
+            Self::new("Batch file", "New Batch.bat", "@echo off\r\n"),
+        ]
+    }
+
+    /// Why this entry can't be used, if it can't.
+    pub fn problem(&self) -> Option<String> {
+        let name = self.file_name.trim();
+        if self.label.trim().is_empty() {
+            return Some("needs a menu label".into());
+        }
+        if name.is_empty() {
+            return Some("needs a file name".into());
+        }
+        if let Some(c) = name.chars().find(|c| r#"<>:"/\|?*"#.contains(*c) || c.is_control()) {
+            return Some(format!("file name can't contain {c:?}"));
+        }
+        if name.ends_with('.') || name.ends_with(' ') {
+            return Some("file name can't end with a dot or space".into());
+        }
+        if let Some(t) = &self.template
+            && !t.as_os_str().is_empty()
+            && !t.is_file()
+        {
+            return Some("template file not found".into());
+        }
+        None
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -56,6 +128,8 @@ pub struct Settings {
     pub frequent_count: usize,
     pub sidebar_width: f32,
     pub theme: Theme,
+    /// The right-click "New ▸" menu, editable in the settings.
+    pub new_file_types: Vec<NewFileType>,
 }
 
 impl Default for Settings {
@@ -71,6 +145,7 @@ impl Default for Settings {
             frequent_count: 10,
             sidebar_width: 190.0,
             theme: Theme::System,
+            new_file_types: NewFileType::defaults(),
         }
     }
 }
@@ -174,6 +249,32 @@ mod tests {
         assert_eq!(c.favorites, vec![PathBuf::from("C:\\Users")]);
         assert!(c.settings.restore_session && c.settings.show_recent);
         assert_eq!(c.settings.recent_count, 10);
+        assert_eq!(c.settings.new_file_types, NewFileType::defaults());
+    }
+
+    #[test]
+    fn new_file_types_are_user_editable() {
+        // Removing everything is respected (not refilled with defaults) ...
+        let c: Config = serde_json::from_str(r#"{"settings":{"new_file_types":[]}}"#).unwrap();
+        assert!(c.settings.new_file_types.is_empty());
+        // ... and custom entries load, with missing fields defaulted.
+        let c: Config =
+            serde_json::from_str(r#"{"settings":{"new_file_types":[{"label":"Word","file_name":"New.docx","template":"C:\\t.docx"}]}}"#)
+                .unwrap();
+        let t = &c.settings.new_file_types[0];
+        assert_eq!((t.label.as_str(), t.content.as_str()), ("Word", ""));
+        assert_eq!(t.template.as_deref(), Some(std::path::Path::new("C:\\t.docx")));
+        // Validation.
+        let ok = NewFileType::defaults();
+        assert!(ok.iter().all(|t| t.problem().is_none()));
+        for bad in ["", "a/b.txt", "a:b", "x.", "con?.txt"] {
+            let t = NewFileType {
+                label: "x".into(),
+                file_name: bad.into(),
+                ..Default::default()
+            };
+            assert!(t.problem().is_some(), "{bad:?} should be rejected");
+        }
     }
 
     #[test]

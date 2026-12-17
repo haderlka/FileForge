@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FileForge: a fast, flexible file manager for Windows</title>
+<meta name="description" content="FileForge is a fast, flexible file manager for Windows, written in Rust: split panes, tabs, linked views, terminals, search and rich previews.">
+<link rel="icon" type="image/png" href="img/icon.png">
+<style>
+  :root {
+    --bg: #111214; --panel: #1a1b1f; --line: #2a2c31; --text: #e6e6e6; --muted: #9a9ca3;
+    --accent: #4aa3ff; --code: #23252a; --max: 1080px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f7f7f8; --panel: #ffffff; --line: #e1e2e6; --text: #1b1c1f; --muted: #5d6068; --accent: #0a6fd6; --code: #eef0f3; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, kbd { font-family: "Cascadia Mono", Consolas, monospace; font-size: .88em; background: var(--code); border-radius: 5px; padding: .1em .4em; }
+  kbd { border: 1px solid var(--line); border-bottom-width: 2px; white-space: nowrap; }
+  .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+
+  header.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  header.top .wrap { display: flex; align-items: center; gap: 24px; height: 56px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; color: var(--text); font-size: 18px; }
+  .brand img { width: 28px; height: 28px; border-radius: 6px; }
+  nav { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; }
+  nav a { color: var(--muted); font-size: 15px; }
+  nav a:hover { color: var(--text); text-decoration: none; }
+  @media (max-width: 760px) { nav { display: none; } }
+
+  .hero { padding: 64px 0 32px; text-align: center; }
+  .hero h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.15; margin: 0 0 14px; letter-spacing: -.02em; }
+  .hero p.lead { font-size: 20px; color: var(--muted); max-width: 680px; margin: 0 auto 28px; }
+  .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; border-radius: 10px; font-weight: 600; border: 1px solid var(--line); color: var(--text); background: var(--panel); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn:hover { text-decoration: none; filter: brightness(1.08); }
+  .shot { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 18px 50px rgb(0 0 0 / .35); cursor: zoom-in; background: #000; }
+  .hero .shot { margin-top: 44px; }
+  .theme-pair { position: relative; }
+  .theme-pair .light { display: none; }
+  @media (prefers-color-scheme: light) { .theme-pair .dark { display: none; } .theme-pair .light { display: block; } }
+
+  section { padding: 56px 0; border-top: 1px solid var(--line); }
+  section h2 { font-size: 30px; margin: 0 0 8px; letter-spacing: -.01em; }
+  section > .wrap > p.sub { color: var(--muted); margin: 0 0 32px; font-size: 18px; max-width: 760px; }
+  h3 { font-size: 20px; margin: 0 0 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .card h3 { font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .feature { display: grid; grid-template-columns: 1fr 1.5fr; gap: 36px; align-items: center; margin: 44px 0; }
+  .feature.flip { grid-template-columns: 1.5fr 1fr; }
+  .feature.flip .text { order: 2; }
+  .feature.narrow-img { grid-template-columns: 1.4fr 1fr; }
+  .feature.narrow-img.flip { grid-template-columns: 1fr 1.4fr; }
+  @media (max-width: 860px) { .feature, .feature.flip, .feature.narrow-img, .feature.narrow-img.flip { grid-template-columns: 1fr; } .feature.flip .text { order: 0; } }
+  .feature ul { padding-left: 20px; margin: 10px 0 0; }
+  .feature li { margin: 4px 0; }
+  .muted { color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .tables { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 760px) { .tables { grid-template-columns: 1fr; } }
+  ol.steps { padding-left: 22px; }
+  ol.steps li { margin: 8px 0; }
+  pre { background: var(--code); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-size: 14px; }
+  pre code { background: none; padding: 0; }
+  details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin: 10px 0; }
+  details summary { cursor: pointer; font-weight: 600; }
+  details p { margin: 10px 0 2px; color: var(--muted); }
+
+  footer { border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--muted); font-size: 15px; }
+  footer .wrap { display: flex; gap: 24px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .coffee img { display: block; height: 48px; width: auto; }
+  .support { text-align: center; }
+  .support .coffee { display: inline-block; margin-top: 12px; transition: transform .15s; }
+  .support .coffee:hover { transform: translateY(-2px); }
+
+  #lightbox { position: fixed; inset: 0; background: rgb(0 0 0 / .88); display: none; align-items: center; justify-content: center; padding: 24px; z-index: 50; cursor: zoom-out; }
+  #lightbox.open { display: flex; }
+  #lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="img/icon.png" alt="">FileForge</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#guide">How it works</a>
+      <a href="#shortcuts">Shortcuts</a>
+      <a href="#settings">Settings</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/haderlka/FileForge">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <h1>A fast, flexible file manager for Windows</h1>
+    <p class="lead">Split panes, tabs, linked views, built-in terminals, search and previews for pictures, PDFs and Markdown. One small exe, written in Rust.</p>
+    <div class="buttons">
+      <a class="btn primary" href="https://github.com/haderlka/FileForge/releases/latest">⬇ Download for Windows</a>
+      <a class="btn" href="https://github.com/haderlka/FileForge">View on GitHub</a>
+    </div>
+    <div class="theme-pair">
+      <img class="shot dark" src="img/overview.png" width="1600" height="840" alt="FileForge with two folder views, a linked photo folder and a picture preview, in dark mode">
+      <img class="shot light" src="img/overview-light.png" width="1600" height="840" alt="FileForge with two folder views, a linked photo folder and a picture preview, in light mode" loading="lazy">
+    </div>
+  </div>
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What it does</h2>
+    <p class="sub">Everything you do in Explorer, arranged the way you work, plus the things Explorer never had.</p>
+    <div class="grid">
+      <div class="card"><h3>▦ Any layout</h3><p>1 to 4 panes in one click, or drag any tab to any edge to split. Every pane has its own tabs.</p></div>
+      <div class="card"><h3>🔗 Linked views</h3><p>Link a folder to a preview, a terminal or another folder. What the link does depends on the two views.</p></div>
+      <div class="card"><h3>▶ Terminals inside</h3><p>PowerShell, cmd and Git Bash in a pane, following the folder you're in and back.</p></div>
+      <div class="card"><h3>👁 Rich preview</h3><p>Pictures with zoom and pan, PDFs, rendered Markdown, text and code.</p></div>
+      <div class="card"><h3>🔍 Fast search</h3><p>A parallel search that streams results while it runs, with filters like <code>ext:md</code>.</p></div>
+      <div class="card"><h3>⇄ Drag, copy, move</h3><p>Drag and drop between views, or copy and move to the linked view with one shortcut.</p></div>
+      <div class="card"><h3>⌨ Your shortcuts</h3><p>Every shortcut can be changed in the app or in a plain JSON file.</p></div>
+      <div class="card"><h3>🧹 Leaves no trace</h3><p>Nothing is written into the folders you browse. Settings live in one folder.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="guide">
+  <div class="wrap">
+    <h2>How it works</h2>
+    <p class="sub">A tour of the main ideas. Click any screenshot to see it full size.</p>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Panes, tabs and views</h3>
+        <p>The window is split into panes, and each pane holds tabs. Each tab is a <em>view</em>: a folder, a preview, a terminal or a search.</p>
+        <ul>
+          <li>Pick 1, 2, 3 or 4 panes from the <b>Layout</b> buttons in the toolbar (<kbd>Ctrl+Alt+1</kbd>…<kbd>4</kbd>).</li>
+          <li>Drag a tab onto the edge of any pane to split it there, or onto another tab bar to move it.</li>
+          <li><b>+ Add view</b> or the <b>+</b> at the end of a tab bar opens a new view. <kbd>Ctrl+T</kbd> opens a folder, <kbd>Ctrl+W</kbd> closes the tab.</li>
+          <li>On the next start FileForge reopens your panes, tabs and folders.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/four-panes.png" width="1600" height="840" alt="Four panes: two folders, a PowerShell terminal and a picture preview" loading="lazy">
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>The folder view</h3>
+        <p>A sortable list with name, size, date and type. The address bar shows the path as clickable parts; click the empty space next to it (or press <kbd>Ctrl+L</kbd>) to type a path.</p>
+        <ul>
+          <li>Type to filter, or start typing a name to jump to it.</li>
+          <li>☆ adds the folder to <b>Favorites</b>. The sidebar also lists your <b>Recent</b> and most <b>Frequent</b> folders.</li>
+          <li>Folders are watched, so changes from other programs show up right away. If the folder you're in is deleted, the view moves to the nearest parent.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/overview.png" width="1600" height="840" alt="Folder views with the address bar, filter and sidebar" loading="lazy">
+    </div>
+
+    <div class="feature narrow-img">
+      <div class="text">
+        <h3>The right-click menu</h3>
+        <p>Open, preview, open a terminal or a search in this folder, copy, cut, rename, delete to the Recycle Bin, copy the path or show the file in Explorer.</p>
+        <p>When the view is linked to another folder view, the menu offers <b>Copy to</b> and <b>Move to</b> that folder by name.</p>
+      </div>
+      <img class="shot" src="img/context-menu.png" width="430" height="545" alt="Right-click menu with Copy to Photos and Move to Photos" loading="lazy" style="max-width:430px;justify-self:center">
+    </div>
+
+    <div class="feature narrow-img flip">
+      <div class="text">
+        <h3>New ▸ files and folders</h3>
+        <p><b>New ▸</b> creates a folder or a new file of a common type. The new item gets a free name (it never overwrites anything) and is ready to rename.</p>
+        <p>The list is yours: see <a href="#new-file-types">New file types</a> below.</p>
+      </div>
+      <img class="shot" src="img/new-menu.png" width="655" height="545" alt="The New submenu with Folder, Text document, Markdown, JSON and more" loading="lazy" style="max-width:655px;justify-self:center">
+    </div>
+
+    <div class="feature" id="linked">
+      <div class="text">
+        <h3>Linked views</h3>
+        <p>Give two or more views the same link colour with the 🔗 button (or right-click a tab). Linking doesn't mirror anything blindly; each pair of views does what makes sense:</p>
+        <ul>
+          <li><b>Folder → preview</b>: the preview shows the file you select.</li>
+          <li><b>Folder ↔ terminal</b>: <code>cd</code> in the shell moves the folder view, and browsing the folder moves the shell.</li>
+          <li><b>Folder ↔ folder</b>: no mirroring. Each is the target of <b>Copy to linked view</b> (<kbd>Ctrl+Shift+C</kbd>) and <b>Move to linked view</b> (<kbd>Ctrl+Shift+M</kbd>).</li>
+          <li><b>Search → folder</b>: selecting a hit reveals it in the folder view.</li>
+        </ul>
+        <p class="muted">The coloured dot on each tab shows its link. In the screenshot, the folder, the terminal and the preview all share the red link.</p>
+      </div>
+      <img class="shot" src="img/terminal.png" width="1600" height="840" alt="A folder linked to a PowerShell terminal and a Markdown preview" loading="lazy">
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Drag and drop</h3>
+        <p>Drag files between folder views, or onto a folder in a list. A label next to the pointer says what will happen.</p>
+        <ul>
+          <li>On the same drive it moves, across drives it copies, like Explorer.</li>
+          <li>Hold <kbd>Ctrl</kbd> to copy or <kbd>Shift</kbd> to move. <kbd>Esc</kbd> cancels.</li>
+          <li>Copies and moves run in the background, so the window stays responsive.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/drag-and-drop.png" width="1600" height="840" alt="Dragging wallpaper.jpg onto the Photos folder view, with a 'Move to Photos' label" loading="lazy">
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Preview: pictures</h3>
+        <p>PNG, JPEG, GIF, BMP, WebP and ICO, plus everything Windows can decode: TIFF, HEIC, AVIF, JPEG XR and camera RAW. Photos are turned upright automatically.</p>
+        <ul>
+          <li>Mouse wheel zooms around the pointer, dragging pans.</li>
+          <li><b>Fit</b> and <b>1:1</b> buttons; double-click switches between them.</li>
+          <li>Transparent images show on a checkerboard.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/four-panes.png" width="1600" height="840" alt="Picture preview next to folder views" loading="lazy">
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Preview: PDF</h3>
+        <p>PDFs are drawn by the renderer built into Windows 10 and 11, so nothing extra is installed. Only the pages on screen are rendered, so even long documents open at once.</p>
+      </div>
+      <img class="shot" src="img/preview-pdf.png" width="1600" height="840" alt="A PDF report in the preview pane" loading="lazy">
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Preview: Markdown and text</h3>
+        <p>Markdown is rendered with headings, lists, tables, quotes and code blocks. The <code>&lt;/&gt;</code> button switches to the source. Other text and code files are shown as text.</p>
+      </div>
+      <img class="shot" src="img/preview-markdown.png" width="1600" height="840" alt="Rendered Markdown meeting notes with a table" loading="lazy">
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Search</h3>
+        <p>Search a folder and everything below it. Results stream in while it runs, and the search walks folders in parallel, so even big trees are quick.</p>
+        <ul>
+          <li>Type part of a name or a pattern (<code>report *.pdf</code>), filter by extension (<code>ext:md</code>, <code>ext:rs,toml</code>) or show only folders (<code>type:dir</code>).</li>
+          <li>Link the search to a preview or a folder view to look at hits right away.</li>
+          <li><kbd>Ctrl+Shift+F</kbd> opens a new search.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/search.png" width="1600" height="840" alt="Search for ext:md with four results and a linked preview" loading="lazy">
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Terminals</h3>
+        <p>Every shell FileForge finds gets an entry: Windows PowerShell, PowerShell 7, Command Prompt and Git Bash. Pick the default one in the settings menu.</p>
+        <p>Linked to a folder view, the terminal and the folder follow each other. Your own prompt and profile are kept.</p>
+        <p class="muted"><kbd>Ctrl+`</kbd> opens a new terminal. A– / A+ change the font size.</p>
+      </div>
+      <img class="shot" src="img/terminal.png" width="1600" height="840" alt="A PowerShell terminal in a pane next to a folder view" loading="lazy">
+    </div>
+  </div>
+</section>
+
+<section id="shortcuts">
+  <div class="wrap">
+    <h2>Keyboard shortcuts</h2>
+    <p class="sub">These are the defaults. Every one can be changed (see <a href="#settings">Settings</a>).</p>
+    <div class="tables">
+      <table>
+        <tr><th>Anywhere</th><th>Default</th></tr>
+        <tr><td>New folder tab</td><td><kbd>Ctrl+T</kbd></td></tr>
+        <tr><td>Close tab</td><td><kbd>Ctrl+W</kbd></td></tr>
+        <tr><td>New terminal</td><td><kbd>Ctrl+`</kbd></td></tr>
+        <tr><td>New search</td><td><kbd>Ctrl+Shift+F</kbd></td></tr>
+        <tr><td>Layout with 1–4 panes</td><td><kbd>Ctrl+Alt+1</kbd> … <kbd>Ctrl+Alt+4</kbd></td></tr>
+      </table>
+      <table>
+        <tr><th>In a folder view</th><th>Default</th></tr>
+        <tr><td>Open selected</td><td><kbd>Enter</kbd></td></tr>
+        <tr><td>Back / Forward</td><td><kbd>Alt+Left</kbd> / <kbd>Alt+Right</kbd></td></tr>
+        <tr><td>Parent folder</td><td><kbd>Backspace</kbd>, <kbd>Alt+Up</kbd></td></tr>
+        <tr><td>Refresh</td><td><kbd>F5</kbd></td></tr>
+        <tr><td>Rename</td><td><kbd>F2</kbd></td></tr>
+        <tr><td>Delete (Recycle Bin)</td><td><kbd>Delete</kbd></td></tr>
+        <tr><td>Select all</td><td><kbd>Ctrl+A</kbd></td></tr>
+        <tr><td>Edit path</td><td><kbd>Ctrl+L</kbd></td></tr>
+        <tr><td>New folder</td><td><kbd>Ctrl+Shift+N</kbd></td></tr>
+        <tr><td>Copy to linked view</td><td><kbd>Ctrl+Shift+C</kbd></td></tr>
+        <tr><td>Move to linked view</td><td><kbd>Ctrl+Shift+M</kbd></td></tr>
+      </table>
+    </div>
+    <p class="muted">Shortcuts with only Ctrl (or Alt) are ignored while you type in a text field or a terminal, so <kbd>Ctrl+W</kbd> still deletes a word in bash. <b>Ctrl+Shift</b> shortcuts work everywhere. Copy, cut and paste (<kbd>Ctrl+C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>) and the arrow keys are fixed.</p>
+  </div>
+</section>
+
+<section id="settings">
+  <div class="wrap">
+    <h2>Settings</h2>
+    <p class="sub">Everything is in the <b>FileForge ▾</b> menu at the top left. Changes apply at once and are saved automatically.</p>
+
+    <div class="feature narrow-img flip">
+      <div class="text">
+        <h3>The FileForge ▾ menu</h3>
+        <ul>
+          <li><b>Sidebar</b>: show or hide Favorites, Recent and Frequent folders (and how many), and This PC.</li>
+          <li><b>Files</b>: show hidden and system files.</li>
+          <li><b>Appearance</b>: System, Dark or Light. The title bar and the app icon follow.</li>
+          <li><b>Terminal</b>: the default shell.</li>
+          <li><b>Startup</b>: reopen the last session.</li>
+          <li><b>Open settings folder</b> opens it in FileForge itself.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/settings-menu.png" width="420" height="810" alt="The FileForge settings menu" loading="lazy" style="max-width:420px;justify-self:center">
+    </div>
+
+    <div class="feature narrow-img">
+      <div class="text">
+        <h3>Keyboard shortcuts…</h3>
+        <p>Click <b>+</b> next to an action and press the keys. ✕ removes a binding; an action can have several. <b>Reset all to defaults</b> brings back the defaults.</p>
+        <p>The bindings live in <code>shortcuts.json</code>. You can edit that file by hand too: changes are picked up while FileForge runs. An action you leave out keeps its default, and an empty list (<code>"refresh": []</code>) turns it off.</p>
+      </div>
+      <img class="shot" src="img/shortcuts.png" width="700" height="850" alt="The keyboard shortcuts editor" loading="lazy" style="max-width:700px;justify-self:center">
+    </div>
+
+    <div class="feature narrow-img flip" id="new-file-types">
+      <div class="text">
+        <h3>New file types…</h3>
+        <p>Choose which file types appear under <b>New ▸</b>. Add your own, rename them, change the file name, reorder them with the arrows or remove them.</p>
+        <ul>
+          <li><b>Start with this text</b>: the new file gets the text you enter (e.g. an HTML skeleton).</li>
+          <li><b>Copy a template file</b>: the new file is a copy of a file you pick, for example an empty Word document or a spreadsheet with your headers.</li>
+          <li>A ⚠ marks entries with a problem, such as a name with characters Windows doesn't allow.</li>
+        </ul>
+      </div>
+      <img class="shot" src="img/new-file-types.png" width="972" height="825" alt="The New file types editor with the HTML page entry expanded" loading="lazy">
+    </div>
+
+    <h3>Where settings are stored</h3>
+    <p>Everything lives in <code>%APPDATA%\FileForge\config\</code>:</p>
+    <ul>
+      <li><code>state.json</code>: favorites, recent and frequent folders, settings (including the New ▸ file types), window position and the open views.</li>
+      <li><code>shortcuts.json</code>: your key bindings.</li>
+    </ul>
+    <p class="muted">FileForge never writes into the folders you browse: no thumbnail caches, no hidden files.</p>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <ol class="steps">
+      <li>Download <code>FileForge-vX.Y.Z-windows-x64.exe</code> (just the program) or the <code>.zip</code> (program plus README and license) from the <a href="https://github.com/haderlka/FileForge/releases/latest">latest release</a>.</li>
+      <li>Put it anywhere and run it. There is no installer.</li>
+      <li>The builds aren't signed yet, so Windows SmartScreen may warn the first time: click <b>More info</b> → <b>Run anyway</b>.</li>
+    </ol>
+    <p>To check the download, compare it with <code>SHA256SUMS.txt</code> from the same release:</p>
+    <pre><code>Get-FileHash .\FileForge-vX.Y.Z-windows-x64.exe -Algorithm SHA256</code></pre>
+    <p>Or build it yourself with the stable Rust toolchain (MSVC) on Windows 10 or 11:</p>
+    <pre><code>git clone https://github.com/haderlka/FileForge
+cd FileForge
+cargo run --release</code></pre>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2>FAQ</h2>
+    <details><summary>Does it replace Explorer?</summary><p>No. It runs alongside it and doesn't change any system setting. <b>Show in Explorer</b> in the right-click menu takes you there when you need it.</p></details>
+    <details><summary>Why doesn't my HEIC or AVIF photo show?</summary><p>FileForge uses Windows' own decoders for those formats. Install the free <i>HEIF Image Extensions</i> or <i>AV1 Video Extension</i> from the Microsoft Store; most PCs already have them.</p></details>
+    <details><summary>Does search use an index?</summary><p>Not yet. Searching a folder tree is fast without one because the search runs in parallel. An index for instant whole-disk search is planned.</p></details>
+    <details><summary>Can I add my own views?</summary><p>Yes, every pane is a plugin built on the same API as the built-in views. See the <a href="https://github.com/haderlka/FileForge#plugins">Plugins section</a> of the README.</p></details>
+    <details><summary>How do I move my settings to another PC?</summary><p>Copy <code>state.json</code> and <code>shortcuts.json</code> from <code>%APPDATA%\FileForge\config\</code>.</p></details>
+    <details><summary>Is it free?</summary><p>Yes. FileForge is open source under the MIT license.</p></details>
+  </div>
+</section>
+
+<section class="support">
+  <div class="wrap">
+    <h2>Like FileForge?</h2>
+    <p class="muted">It's free and always will be. If it saves you time, you can buy me a coffee.</p>
+    <a class="coffee" href="https://buymeacoffee.com/haderlka"><img src="img/buymeacoffee.svg" width="218" height="48" alt="Buy me a coffee"></a>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>FileForge · MIT license · <a href="https://github.com/haderlka/FileForge">Source on GitHub</a> · <a href="https://github.com/haderlka/FileForge/issues">Report a problem</a></span>
+    <a class="coffee" href="https://buymeacoffee.com/haderlka"><img src="img/buymeacoffee.svg" width="218" height="48" alt="Buy me a coffee"></a>
+  </div>
+</footer>
+
+<div id="lightbox" role="dialog" aria-label="Screenshot"><img alt=""></div>
+<script>
+  const box = document.getElementById('lightbox'), big = box.querySelector('img');
+  document.querySelectorAll('img.shot').forEach(img => img.addEventListener('click', () => {
+    big.src = img.currentSrc || img.src; big.alt = img.alt; box.classList.add('open');
+  }));
+  box.addEventListener('click', () => box.classList.remove('open'));
+  addEventListener('keydown', e => { if (e.key === 'Escape') box.classList.remove('open'); });
+</script>
+</body>
+</html>

@@ -2,6 +2,12 @@
 
 A fast, flexible file manager for Windows, written in Rust.
 
+**[Documentation and screenshots](https://haderlka.github.io/FileForge/)** · **[Download](https://github.com/haderlka/FileForge/releases/latest)**
+
+![FileForge with two folder views, a linked photo folder and a picture preview](docs/img/overview.png)
+
+<a href="https://buymeacoffee.com/haderlka"><img src="docs/img/buymeacoffee.svg" alt="Buy me a coffee" height="40"></a>
+
 ## Download
 
 Grab the latest build from the repository's **Releases** page:
@@ -46,7 +52,7 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 | File watching | `notify` (ReadDirectoryChangesW) | Outside changes appear instantly |
 | Search | `ignore` parallel walker | Uses all cores |
 
-## Features (v0.1)
+## Features
 
 * **Layouts**: 1 / 2 / 3 / 4 panes from the toolbar (Ctrl+Alt+1…4), or drag any tab to any edge to split freely. Every pane has tabs (`+` button, Ctrl+T, Ctrl+W).
 * **View types**: Files, Preview (text, rendered Markdown, PDF, images, folder summary), Terminal (one entry per detected shell), Search.
@@ -60,14 +66,14 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 * **Robust to outside changes**: every visible folder is watched; reloads are debounced and keep the selection. If the current folder is deleted/renamed, the view walks up to the nearest existing parent instead of breaking.
 * **No folder pollution**: nothing is ever written into folders you browse. All state lives in `%APPDATA%\FileForge\config\` (written atomically, only when something changed).
 * **Drag and drop** between file views and onto folders: within the same drive it moves, across drives it copies (like Explorer). Hold Ctrl to copy or Shift to move; Esc cancels. A label next to the pointer says what will happen.
-* **New ▸** in the right-click menu: folder, text, Markdown, JSON, YAML, CSV, XML, HTML, CSS, JavaScript, Python, PowerShell or batch file. The new item gets a free name and opens for renaming.
+* **New ▸** in the right-click menu: folder plus file types (by default text, Markdown, JSON, YAML, CSV, XML, HTML, CSS, JavaScript, Python, PowerShell, batch). The new item gets a free name and opens for renaming. Add, change, reorder or remove file types in **FileForge ▾ → New file types…**: each one starts with its own text or is a copy of a template file you choose (e.g. an empty Word document). They are stored with the other settings in `state.json` (`new_file_types`).
 * File ops: open, rename, new folder, delete to Recycle Bin, copy/cut/paste (runs in background), copy path, show in Explorer, type-ahead, natural sort, back/forward history.
 
 ## Settings & keyboard shortcuts
 
 Everything is in the **FileForge ▾** menu (top left). Two files, both in `%APPDATA%\FileForge\config\`:
 
-* `state.json`: favorites, recent/frequent history, settings, window placement and the open views/tabs (restored on the next start).
+* `state.json`: favorites, recent/frequent history, settings (including the New ▸ file types), window placement and the open views/tabs (restored on the next start).
 * `shortcuts.json`: key bindings. Edit them in **FileForge ▾ → Keyboard shortcuts…** (click `+`, press the keys) or by hand. Changes to the file are picked up while the app runs. An action left out keeps its default; an empty list (`"refresh": []`) disables it.
 
 | Action | Default | | Action | Default |
@@ -126,6 +132,7 @@ src/
   plugin.rs      View / ViewFactory / Registry / LinkEvent  ← the extension API
   config.rs      favorites, visit history (frecency), settings, window, saved layout
   shortcuts.rs   configurable key bindings + editor
+  new_types_editor.rs  settings window for the New ▸ file types
   fsutil.rs      listing, formatting, path conversion, background copy/move/trash
   views/
     files.rs     file list
@@ -136,12 +143,20 @@ src/
     search.rs    parallel name search
 ```
 
+## Documentation site
+
+The site at <https://haderlka.github.io/FileForge/> is the plain HTML page in `docs/` (screenshots in `docs/img/`). The **Pages** workflow (`.github/workflows/pages.yml`) publishes it on every push to `main` that changes `docs/`. One-time setup: **Settings → Pages → Source: GitHub Actions**.
+
 ## Known gaps / next steps
 
 * Copy/paste interop with Explorer uses paths as text (works for "Copy as path"); native `CF_HDROP` file clipboard and drag & drop to/from Explorer are next.
 * Terminal: no mouse text selection yet (Ctrl+V paste works; Ctrl+C sends interrupt).
 * Real Windows shell icons and thumbnails (currently emoji icons).
 * The persistent whole-disk index described above.
+
+## Support
+
+If FileForge saves you time, you can [buy me a coffee](https://buymeacoffee.com/haderlka).
 
 ## License
 

@@ -6,6 +6,7 @@
 //! * If the current folder vanishes, the view walks up to the nearest
 //!   existing parent instead of breaking.
 
+use crate::config::NewFileType;
 use crate::fsutil::{self, Entry};
 use crate::plugin::{FileDrag, LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
 use crate::shortcuts::{Action, Shortcuts};
@@ -489,9 +490,9 @@ impl FilesView {
         }
     }
 
-    /// New file of `fsutil::NEW_FILE_TYPES[kind]`, selected and ready to rename.
-    fn new_file(&mut self, kind: usize) {
-        match fsutil::create_new_file(&self.path, kind) {
+    /// New file of the given "New ▸" type, selected and ready to rename.
+    fn new_file(&mut self, t: &NewFileType) {
+        match fsutil::create_new_file(&self.path, t) {
             Ok(p) => {
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
                 self.select_after_load = Some((name, true));
@@ -796,6 +797,7 @@ impl FilesView {
 
     fn table(&mut self, ui: &mut egui::Ui, cx: &mut ViewCtx<'_>, height: f32) -> Option<usize> {
         let sc = cx.shortcuts;
+        let new_types = &cx.config.settings.new_file_types;
         let linked_name = self.linked_target.as_ref().filter(|t| !fsutil::same_path(t, &self.path)).map(|t| {
             t.file_name()
                 .map_or_else(|| t.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
@@ -935,7 +937,7 @@ impl FilesView {
                     clicked = Some((pos, Modifiers::NONE));
                 }
                 resp.context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, e.is_dir, sc, linked_name.as_deref()) {
+                    if let Some(a) = item_menu(ui, e.is_dir, sc, new_types, linked_name.as_deref()) {
                         ctx_action = Some((pos, a));
                         ui.close();
                     }
@@ -1013,7 +1015,11 @@ impl FilesView {
             CtxAction::Copy => self.copy_selection(false),
             CtxAction::Cut => self.copy_selection(true),
             CtxAction::New(NewItem::Folder) => self.new_folder(),
-            CtxAction::New(NewItem::File(k)) => self.new_file(k),
+            CtxAction::New(NewItem::File(k)) => {
+                if let Some(t) = cx.config.settings.new_file_types.get(k) {
+                    self.new_file(t);
+                }
+            }
             CtxAction::CopyToLinked => self.transfer_to_linked(false),
             CtxAction::MoveToLinked => self.transfer_to_linked(true),
             CtxAction::Rename => self.rename = Some((e.name.clone(), e.name.clone(), false)),
@@ -1034,24 +1040,23 @@ enum NewItem {
     File(usize),
 }
 
-/// The "New ▸" submenu (folder + common file types).
-fn new_menu(ui: &mut egui::Ui, sc: &Shortcuts) -> Option<NewItem> {
+/// The "New ▸" submenu: folder + the file types from the settings.
+fn new_menu(ui: &mut egui::Ui, sc: &Shortcuts, types: &[NewFileType]) -> Option<NewItem> {
     let mut r = None;
     ui.menu_button("New", |ui| {
         if menu_item(ui, "📁 Folder", &sc.hint(Action::NewFolder)).clicked() {
             r = Some(NewItem::Folder);
             ui.close();
         }
-        ui.separator();
-        for (i, (label, name, _)) in fsutil::NEW_FILE_TYPES.iter().enumerate() {
-            let ext = Path::new(name)
+        if !types.is_empty() {
+            ui.separator();
+        }
+        for (i, t) in types.iter().enumerate().filter(|(_, t)| t.problem().is_none()) {
+            let ext = Path::new(t.file_name.trim())
                 .extension()
-                .map(|e| e.to_string_lossy().into_owned())
+                .map(|e| format!(".{}", e.to_string_lossy()))
                 .unwrap_or_default();
-            if ui
-                .add(egui::Button::new(format!("📄 {label}")).shortcut_text(format!(".{ext}")))
-                .clicked()
-            {
+            if ui.add(egui::Button::new(format!("📄 {}", t.label)).shortcut_text(ext)).clicked() {
                 r = Some(NewItem::File(i));
                 ui.close();
             }
@@ -1081,7 +1086,7 @@ enum CtxAction {
 }
 
 /// `linked`: name of the linked folder view's folder, if there is one.
-fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts, linked: Option<&str>) -> Option<CtxAction> {
+fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts, types: &[NewFileType], linked: Option<&str>) -> Option<CtxAction> {
     let s = |x: &str| x.to_string();
     let mut items: Vec<Option<(String, String, CtxAction)>> = vec![Some((s("Open"), String::new(), CtxAction::Open))];
     if is_dir {
@@ -1116,7 +1121,7 @@ fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts, linked: Option<&st
         None,
         Some((s("Show in Explorer"), String::new(), CtxAction::Reveal)),
     ]);
-    let mut r = new_menu(ui, sc).map(CtxAction::New);
+    let mut r = new_menu(ui, sc, types).map(CtxAction::New);
     ui.separator();
     for item in items {
         match item {
@@ -1181,7 +1186,7 @@ impl View for FilesView {
         let sc = cx.shortcuts;
         let mut bg_new: Option<NewItem> = None;
         bg.context_menu(|ui| {
-            bg_new = new_menu(ui, sc);
+            bg_new = new_menu(ui, sc, &cx.config.settings.new_file_types);
             let has_clip = fsutil::clipboard().lock().unwrap().is_some();
             if ui
                 .add_enabled(has_clip, egui::Button::new("Paste").shortcut_text("Ctrl+V"))
@@ -1209,7 +1214,11 @@ impl View for FilesView {
         });
         match bg_new {
             Some(NewItem::Folder) => self.new_folder(),
-            Some(NewItem::File(k)) => self.new_file(k),
+            Some(NewItem::File(k)) => {
+                if let Some(t) = cx.config.settings.new_file_types.get(k) {
+                    self.new_file(t);
+                }
+            }
             None => {}
         }
         let dir = self.path.clone();
