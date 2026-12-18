@@ -17,7 +17,7 @@ jobs:
     name: Build & publish
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check tag matches Cargo.toml version
         shell: pwsh
@@ -32,7 +32,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Tests
         run: cargo test --locked
@@ -59,7 +59,7 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), (($sums -join "`n") + "`n"))
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           name: FileForge v${{ env.VERSION }}
           generate_release_notes: true

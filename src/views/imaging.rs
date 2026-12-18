@@ -80,7 +80,11 @@ fn decode_with_wic(p: &Path, max_side: u32) -> Result<(egui::ColorImage, (u32, u
                     let mut v = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
                     q.GetMetadataByName(windows::core::w!("System.Photo.Orientation"), &mut v).ok()?;
                     let inner = &v.Anonymous.Anonymous;
-                    (inner.vt == windows::Win32::System::Variant::VT_UI2).then(|| inner.Anonymous.uiVal)
+                    let o = (inner.vt == windows::Win32::System::Variant::VT_UI2).then(|| inner.Anonymous.uiVal);
+                    // PROPVARIANT doesn't free itself on drop (windows 0.101+); a malformed file
+                    // could hold a string or blob here.
+                    let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut v);
+                    o
                 })
                 .map(|o| match o {
                     2 => WICBitmapTransformFlipHorizontal,

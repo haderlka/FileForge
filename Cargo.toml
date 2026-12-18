@@ -1,6 +1,6 @@
 [package]
 name = "fileforge"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "A fast, flexible file manager for Windows"
@@ -26,7 +26,7 @@ egui_commonmark = { version = "0.27", default-features = false }
 
 # PDF and extra image formats use the renderers built into Windows 10/11 (no extra DLLs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Data_Pdf", "Foundation", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT"] }
+windows = { version = "0.101", features = ["Data_Pdf", "Foundation", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT"] }
 
 [build-dependencies]
 winresource = "0.1"

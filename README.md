@@ -2,11 +2,13 @@
 
 A fast, flexible file manager for Windows, written in Rust.
 
-**[Documentation and screenshots](https://haderlka.github.io/FileForge/)** · **[Download](https://github.com/haderlka/FileForge/releases/latest)**
+**[Documentation and screenshots](https://haderlka.github.io/FileForge/)** · **[Download](https://github.com/haderlka/FileForge/releases/latest)** · **Source code:** [github.com/haderlka/FileForge](https://github.com/haderlka/FileForge)
 
-![FileForge with two folder views, a linked photo folder and a picture preview](docs/img/overview.png)
+If this app is useful to you, you can support its development:
 
-<a href="https://buymeacoffee.com/haderlka"><img src="docs/img/buymeacoffee.svg" alt="Buy me a coffee" height="40"></a>
+[![Support this app](https://raw.githubusercontent.com/haderlka/FileForge/main/docs/support-button.png)](https://buymeacoffee.com/haderlka)
+
+![FileForge with two folder views, a linked photo folder and a picture preview](https://raw.githubusercontent.com/haderlka/FileForge/main/docs/img/overview.png)
 
 ## Download
 
@@ -153,10 +155,6 @@ The site at <https://haderlka.github.io/FileForge/> is the plain HTML page in `d
 * Terminal: no mouse text selection yet (Ctrl+V paste works; Ctrl+C sends interrupt).
 * Real Windows shell icons and thumbnails (currently emoji icons).
 * The persistent whole-disk index described above.
-
-## Support
-
-If FileForge saves you time, you can [buy me a coffee](https://buymeacoffee.com/haderlka).
 
 ## License
 
