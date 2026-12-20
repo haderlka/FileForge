@@ -64,19 +64,21 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
   * file view ↔ terminal: `cd` in Git Bash/PowerShell/cmd moves the file view, navigating the file view `cd`s the shell (shells report their folder with the standard OSC 7 escape, injected via a prompt hook; your own prompt/profile is kept)
   * file view → preview: preview shows the selected file
   * search → file view: selecting a hit reveals it in the linked file view
-* **Favorites** (☆ in a file view), **Recent** and **Frequent** (frecency) folders in the sidebar.
+* **Favorites** (☆ in a file view; drag them in the sidebar to reorder), **Recent** and **Frequent** (frecency) folders in the sidebar.
 * **Robust to outside changes**: every visible folder is watched; reloads are debounced and keep the selection. If the current folder is deleted/renamed, the view walks up to the nearest existing parent instead of breaking.
-* **No folder pollution**: nothing is ever written into folders you browse. All state lives in `%APPDATA%\FileForge\config\` (written atomically, only when something changed).
+* **No folder pollution**: all state lives in `%APPDATA%\FileForge\config\` (written atomically, only when something changed). The one exception is tags, and only once you turn them on (see below).
+* **Tags** (off by default, **Settings → Tags**): right-click files or folders → **🏷 Tags…** to add or remove tags; they show in a Tags column and in the sidebar. Typing `#tax` in the filter box shows only items with that tag; clicking a tag in the sidebar (or `#tax` in a Search view) finds everything with it in the current folder and its subfolders, reading only the `.fileforge.json` files on the way. The sidebar list only grows by itself (it holds the tags FileForge has seen); right-click a tag there to **Rename…** it on every item in a folder and its subfolders, or **Refresh list from folder…** to rebuild the list from the tags actually used there. Both default to your user folder and are also under **Settings → Tags**. Tags are stored in a hidden `.fileforge.json` in each folder that has tagged items (a folder's own tags in a `.fileforge.json` inside that folder), so they travel with the files when you copy, move, zip or back up a folder, also to other drives, PCs or Linux. Renames, copies, moves and deletes done in FileForge keep it up to date; files that other programs rename within the same folder are recognized by size and date. Fields this version doesn't know are kept, so the file can hold more than tags later. To remove the files again, use **Settings → Tags → Delete Tag Files** or right-click a folder background → **Delete .fileforge.json files here…**: it lists what it found and asks first, then moves them to the Recycle Bin.
 * **Drag and drop** between file views and onto folders: within the same drive it moves, across drives it copies (like Explorer). Hold Ctrl to copy or Shift to move; Esc cancels. A label next to the pointer says what will happen.
-* **New ▸** in the right-click menu: folder plus file types (by default text, Markdown, JSON, YAML, CSV, XML, HTML, CSS, JavaScript, Python, PowerShell, batch). The new item gets a free name and opens for renaming. Add, change, reorder or remove file types in **FileForge ▾ → New file types…**: each one starts with its own text or is a copy of a template file you choose (e.g. an empty Word document). They are stored with the other settings in `state.json` (`new_file_types`).
+* **New ▸** in the right-click menu: folder plus file types (by default text, Markdown, JSON, YAML, CSV, XML, HTML, CSS, JavaScript, Python, PowerShell, batch). The new item gets a free name and opens for renaming. Add, change, reorder or remove file types in **Settings → New File Types**: each one starts with its own text or is a copy of a template file you choose (e.g. an empty Word document). They are stored with the other settings in `state.json` (`new_file_types`).
+* **Columns** like Explorer's details view: drag a column header to move it, right-click any header to show or hide columns (Name always stays). Click a header to sort. The arrangement is shared by all file views.
 * File ops: open, rename, new folder, delete to Recycle Bin, copy/cut/paste (runs in background), copy path, show in Explorer, type-ahead, natural sort, back/forward history.
 
 ## Settings & keyboard shortcuts
 
-Everything is in the **FileForge ▾** menu (top left). Two files, both in `%APPDATA%\FileForge\config\`:
+**Ctrl+,** (or the ⚙ button, or **FileForge ▾ → Settings**) opens the Settings page as a tab, like VS Code's settings editor: a search box on top, the sections on the left (Appearance, Sidebar, Files, Tags, Terminal, Startup, Keyboard Shortcuts, New File Types) and one scrolling list of settings. A bar on the left marks settings that differ from the default; ⟲ resets them. Changes apply immediately. Two files, both in `%APPDATA%\FileForge\config\`:
 
 * `state.json`: favorites, recent/frequent history, settings (including the New ▸ file types), window placement and the open views/tabs (restored on the next start).
-* `shortcuts.json`: key bindings. Edit them in **FileForge ▾ → Keyboard shortcuts…** (click `+`, press the keys) or by hand. Changes to the file are picked up while the app runs. An action left out keeps its default; an empty list (`"refresh": []`) disables it.
+* `shortcuts.json`: key bindings. Edit them in **Settings → Keyboard Shortcuts** (click `+`, press the keys) or by hand. Changes to the file are picked up while the app runs. An action left out keeps its default; an empty list (`"refresh": []`) disables it.
 
 | Action | Default | | Action | Default |
 |---|---|---|---|---|
@@ -85,7 +87,7 @@ Everything is in the **FileForge ▾** menu (top left). Two files, both in `%APP
 | New terminal | Ctrl+` | | Parent folder | Backspace, Alt+Up |
 | New search | Ctrl+Shift+F | | Refresh | F5 |
 | Layout 1–4 panes | Ctrl+Alt+1…4 | | Rename | F2 |
-| | | | Delete (Recycle Bin) | Delete |
+| Open settings | Ctrl+, | | Delete (Recycle Bin) | Delete |
 | | | | Select all | Ctrl+A |
 | | | | Edit path | Ctrl+L |
 | | | | New folder | Ctrl+Shift+N |
@@ -133,8 +135,10 @@ src/
   app.rs         toolbar, sidebar, dock, link bus, layout presets, persistence
   plugin.rs      View / ViewFactory / Registry / LinkEvent  ← the extension API
   config.rs      favorites, visit history (frecency), settings, window, saved layout
-  shortcuts.rs   configurable key bindings + editor
-  new_types_editor.rs  settings window for the New ▸ file types
+  settings_page.rs  the Settings tab (search, sections, reset to default)
+  shortcuts.rs   configurable key bindings + their settings section
+  new_types_editor.rs  settings section for the New ▸ file types
+  meta.rs        per-folder .fileforge.json (tags), kept in step with file operations
   fsutil.rs      listing, formatting, path conversion, background copy/move/trash
   views/
     files.rs     file list

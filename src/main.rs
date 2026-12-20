@@ -3,8 +3,10 @@
 mod app;
 mod config;
 mod fsutil;
+mod meta;
 mod new_types_editor;
 mod plugin;
+mod settings_page;
 mod shortcuts;
 mod views;
 

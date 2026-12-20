@@ -130,7 +130,7 @@
       <div class="card"><h3>🔍 Fast search</h3><p>A parallel search that streams results while it runs, with filters like <code>ext:md</code>.</p></div>
       <div class="card"><h3>⇄ Drag, copy, move</h3><p>Drag and drop between views, or copy and move to the linked view with one shortcut.</p></div>
       <div class="card"><h3>⌨ Your shortcuts</h3><p>Every shortcut can be changed in the app or in a plain JSON file.</p></div>
-      <div class="card"><h3>🧹 Leaves no trace</h3><p>Nothing is written into the folders you browse. Settings live in one folder.</p></div>
+      <div class="card"><h3>🏷 Tags that travel</h3><p>Tag files and folders. Tags are kept next to them, so copies and backups keep them. Off by default.</p></div>
     </div>
   </div>
 </section>
@@ -258,7 +258,7 @@
     <div class="feature">
       <div class="text">
         <h3>Terminals</h3>
-        <p>Every shell FileForge finds gets an entry: Windows PowerShell, PowerShell 7, Command Prompt and Git Bash. Pick the default one in the settings menu.</p>
+        <p>Every shell FileForge finds gets an entry: Windows PowerShell, PowerShell 7, Command Prompt and Git Bash. Pick the default one in <a href="#settings">Settings</a>.</p>
         <p>Linked to a folder view, the terminal and the folder follow each other. Your own prompt and profile are kept.</p>
         <p class="muted"><kbd>Ctrl+`</kbd> opens a new terminal. A– / A+ change the font size.</p>
       </div>
@@ -279,6 +279,7 @@
         <tr><td>New terminal</td><td><kbd>Ctrl+`</kbd></td></tr>
         <tr><td>New search</td><td><kbd>Ctrl+Shift+F</kbd></td></tr>
         <tr><td>Layout with 1–4 panes</td><td><kbd>Ctrl+Alt+1</kbd> … <kbd>Ctrl+Alt+4</kbd></td></tr>
+        <tr><td>Open settings</td><td><kbd>Ctrl+,</kbd></td></tr>
       </table>
       <table>
         <tr><th>In a folder view</th><th>Default</th></tr>
@@ -302,26 +303,32 @@
 <section id="settings">
   <div class="wrap">
     <h2>Settings</h2>
-    <p class="sub">Everything is in the <b>FileForge ▾</b> menu at the top left. Changes apply at once and are saved automatically.</p>
+    <p class="sub">Press <kbd>Ctrl+,</kbd>, click ⚙ in the toolbar or choose <b>FileForge ▾ → Settings</b>. Settings open as a tab, like in VS Code. Changes apply at once and are saved automatically.</p>
 
-    <div class="feature narrow-img flip">
-      <div class="text">
-        <h3>The FileForge ▾ menu</h3>
-        <ul>
-          <li><b>Sidebar</b>: show or hide Favorites, Recent and Frequent folders (and how many), and This PC.</li>
-          <li><b>Files</b>: show hidden and system files.</li>
-          <li><b>Appearance</b>: System, Dark or Light. The title bar and the app icon follow.</li>
-          <li><b>Terminal</b>: the default shell.</li>
-          <li><b>Startup</b>: reopen the last session.</li>
-          <li><b>Open settings folder</b> opens it in FileForge itself.</li>
-        </ul>
-      </div>
-      <img class="shot" src="img/settings-menu.png" width="420" height="810" alt="The FileForge settings menu" loading="lazy" style="max-width:420px;justify-self:center">
-    </div>
+    <h3>The Settings tab</h3>
+    <ul>
+      <li>A <b>search box</b> on top finds any setting, also by a shortcut's name or keys.</li>
+      <li>The <b>sections</b> on the left: Appearance, Sidebar, Files, Tags, Terminal, Startup, Keyboard Shortcuts and New File Types.</li>
+      <li>A bar on the left marks settings you changed; <b>⟲</b> resets one to its default.</li>
+      <li><b>Settings folder</b> (top right) opens <code>%APPDATA%\FileForge\config\</code> in FileForge itself.</li>
+    </ul>
+
+    <h3 id="tags">Tags</h3>
+    <p>Turn them on under <b>Settings → Tags</b> (they are off by default). Then:</p>
+    <ul>
+      <li>Right-click files or folders → <b>🏷 Tags…</b> to add or remove tags. They show in a Tags column and in the sidebar.</li>
+      <li>Type <code>#tax</code> in a folder view's filter box to show only items with that tag. Click a tag in the sidebar, or search for <code>#tax</code> in a Search view, to find everything with it in the current folder and its subfolders.</li>
+      <li>Tags are saved in an additional hidden file, <code>.fileforge.json</code>, in each folder that has tagged items. That's why copies, backups and zips keep them, also on other PCs. Renames, copies, moves and deletes in FileForge keep the file up to date.</li>
+      <li>Right-click a tag in the sidebar to <b>rename</b> it on every item in a folder and its subfolders, or to <b>refresh</b> the sidebar list from the tags actually used there. Both start in your user folder.</li>
+      <li><b>Delete Tag Files</b> removes all <code>.fileforge.json</code> files in a folder and its subfolders (after showing what it found and asking).</li>
+    </ul>
+
+    <h3>Columns</h3>
+    <p>Like in Explorer: drag a column header in a folder view to move it, and right-click any header to show or hide columns. All folder views share the arrangement.</p>
 
     <div class="feature narrow-img">
       <div class="text">
-        <h3>Keyboard shortcuts…</h3>
+        <h3>Keyboard Shortcuts</h3>
         <p>Click <b>+</b> next to an action and press the keys. ✕ removes a binding; an action can have several. <b>Reset all to defaults</b> brings back the defaults.</p>
         <p>The bindings live in <code>shortcuts.json</code>. You can edit that file by hand too: changes are picked up while FileForge runs. An action you leave out keeps its default, and an empty list (<code>"refresh": []</code>) turns it off.</p>
       </div>
@@ -330,7 +337,7 @@
 
     <div class="feature narrow-img flip" id="new-file-types">
       <div class="text">
-        <h3>New file types…</h3>
+        <h3>New File Types</h3>
         <p>Choose which file types appear under <b>New ▸</b>. Add your own, rename them, change the file name, reorder them with the arrows or remove them.</p>
         <ul>
           <li><b>Start with this text</b>: the new file gets the text you enter (e.g. an HTML skeleton).</li>
@@ -344,10 +351,10 @@
     <h3>Where settings are stored</h3>
     <p>Everything lives in <code>%APPDATA%\FileForge\config\</code>:</p>
     <ul>
-      <li><code>state.json</code>: favorites, recent and frequent folders, settings (including the New ▸ file types), window position and the open views.</li>
+      <li><code>state.json</code>: favorites, recent and frequent folders, settings (including the New ▸ file types and columns), the sidebar's tag list, window position and the open views.</li>
       <li><code>shortcuts.json</code>: your key bindings.</li>
     </ul>
-    <p class="muted">FileForge never writes into the folders you browse: no thumbnail caches, no hidden files.</p>
+    <p class="muted">FileForge writes nothing into the folders you browse (no thumbnail caches, no hidden files) unless you turn on tags: then the tags go into a hidden <code>.fileforge.json</code> in the folders that have tagged items.</p>
   </div>
 </section>
 
@@ -375,6 +382,7 @@ cargo run --release</code></pre>
     <details><summary>Why doesn't my HEIC or AVIF photo show?</summary><p>FileForge uses Windows' own decoders for those formats. Install the free <i>HEIF Image Extensions</i> or <i>AV1 Video Extension</i> from the Microsoft Store; most PCs already have them.</p></details>
     <details><summary>Does search use an index?</summary><p>Not yet. Searching a folder tree is fast without one because the search runs in parallel. An index for instant whole-disk search is planned.</p></details>
     <details><summary>Can I add my own views?</summary><p>Yes, every pane is a plugin built on the same API as the built-in views. See the <a href="https://github.com/haderlka/FileForge#plugins">Plugins section</a> of the README.</p></details>
+    <details><summary>Where are my tags stored?</summary><p>In a hidden <code>.fileforge.json</code> in each folder that has tagged items; a folder's own tags in one inside that folder. Nothing is written while tags are off. Files that other programs move to another folder lose their tags.</p></details>
     <details><summary>How do I move my settings to another PC?</summary><p>Copy <code>state.json</code> and <code>shortcuts.json</code> from <code>%APPDATA%\FileForge\config\</code>.</p></details>
     <details><summary>Is it free?</summary><p>Yes. FileForge is open source under the MIT license.</p></details>
   </div>

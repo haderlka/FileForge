@@ -6,6 +6,8 @@
 //!   `*.rs` / `a?c`    wildcard on the whole name
 //!   `ext:rs,toml`     extension filter
 //!   `type:dir` / `type:file`
+//!   `#tax`            items with a tag starting with "tax" (needs tags enabled);
+//!                     only the `.fileforge.json` files on the way are read
 
 use crate::fsutil;
 use crate::plugin::{LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
@@ -35,12 +37,21 @@ enum Term {
 
 struct Matcher {
     terms: Vec<Term>,
+    /// `#tag` terms (lowercase, without the #).
+    tags: Vec<String>,
 }
 
 impl Matcher {
     fn parse(q: &str) -> Self {
+        let tags = q
+            .split_whitespace()
+            .filter_map(|t| t.strip_prefix('#'))
+            .filter(|t| !t.is_empty())
+            .map(str::to_lowercase)
+            .collect();
         let terms = q
             .split_whitespace()
+            .filter(|t| !t.starts_with('#'))
             .map(|t| {
                 let tl = t.to_lowercase();
                 if let Some(e) = tl.strip_prefix("ext:") {
@@ -56,7 +67,36 @@ impl Matcher {
                 }
             })
             .collect();
-        Self { terms }
+        Self { terms, tags }
+    }
+
+    /// Every `#tag` term matches the start of one of `tags`.
+    fn tags_match(&self, tags: &[String]) -> bool {
+        self.tags
+            .iter()
+            .all(|want| tags.iter().any(|t| t.to_lowercase().starts_with(want.as_str())))
+    }
+
+    /// Tag search: the matching items listed in one `.fileforge.json`
+    /// (`file`), i.e. the folder itself and files in it.
+    fn tag_hits(&self, file: &Path) -> Vec<Hit> {
+        let Some(dir) = file.parent() else { return Vec::new() };
+        let Ok(m) = crate::meta::load(dir) else { return Vec::new() };
+        let mut out = Vec::new();
+        let dir_name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if self.tags_match(&m.own.tags) && self.is_match(&dir_name, true) {
+            out.push(Hit {
+                path: dir.to_path_buf(),
+                is_dir: true,
+            });
+        }
+        for (name, item) in &m.entries {
+            let path = dir.join(name);
+            if self.tags_match(&item.tags) && path.is_file() && self.is_match(&name.to_lowercase(), false) {
+                out.push(Hit { path, is_dir: false });
+            }
+        }
+        out
     }
 
     fn is_match(&self, name_lower: &str, is_dir: bool) -> bool {
@@ -178,6 +218,18 @@ impl SearchView {
                             return WalkState::Continue;
                         }
                         let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+                        if !matcher.tags.is_empty() {
+                            // Tag search: only the metadata files matter.
+                            if !is_dir && e.file_name() == crate::meta::FILE_NAME {
+                                let found = matcher.tag_hits(e.path());
+                                let mut h = hits.lock();
+                                h.extend(found);
+                                if h.len() >= MAX_HITS {
+                                    return WalkState::Quit;
+                                }
+                            }
+                            return WalkState::Continue;
+                        }
                         let name = e.file_name().to_string_lossy().to_lowercase();
                         if matcher.is_match(&name, is_dir) {
                             let mut h = hits.lock();
@@ -254,7 +306,7 @@ impl View for SearchView {
                 }
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Search names…  e.g.  report *.pdf   ext:rs   type:dir")
+                        .hint_text("Search names…  e.g.  report *.pdf   ext:rs   type:dir   #tag")
                         .desired_width(ui.available_width()),
                 );
                 if self.focus_query {
@@ -434,8 +486,15 @@ impl ViewFactory for SearchFactory {
     fn icon(&self) -> &'static str {
         "🔍"
     }
+    /// `extra` is a query to run right away (e.g. "#tax" from the sidebar).
     fn create(&self, init: ViewInit) -> Box<dyn View> {
-        Box::new(SearchView::new(init.ctx, init.dir))
+        let mut v = SearchView::new(init.ctx, init.dir);
+        if let Some(q) = init.extra.filter(|q| !q.trim().is_empty()) {
+            v.query = q;
+            v.focus_query = false;
+            v.start();
+        }
+        Box::new(v)
     }
     fn restore(&self, state: &serde_json::Value, init: ViewInit) -> Box<dyn View> {
         let root = state
@@ -463,5 +522,34 @@ mod tests {
         assert!(m.is_match("a.pdf", false));
         assert!(!m.is_match("a.pdf", true));
         assert!(Matcher::parse("a?c").is_match("abc", false));
+    }
+
+    #[test]
+    fn tag_search_reads_metadata_files() {
+        let root = std::env::temp_dir().join(format!("ff_tagsearch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("Taxes 2025");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("invoice.pdf"), "x").unwrap();
+        std::fs::write(sub.join("photo.jpg"), "x").unwrap();
+        crate::meta::edit_tags(&sub.join("invoice.pdf"), false, |t| t.push("Tax".into())).unwrap();
+        crate::meta::edit_tags(&sub.join("photo.jpg"), false, |t| t.push("holiday".into())).unwrap();
+        crate::meta::edit_tags(&sub, true, |t| t.push("taxes".into())).unwrap();
+        let file = crate::meta::file_in(&sub);
+
+        let names = |q: &str| {
+            let mut v: Vec<String> = Matcher::parse(q)
+                .tag_hits(&file)
+                .into_iter()
+                .map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names("#tax"), ["Taxes 2025", "invoice.pdf"], "prefix, case-insensitive");
+        assert_eq!(names("#tax type:file"), ["invoice.pdf"]);
+        assert_eq!(names("#tax ext:jpg"), Vec::<String>::new());
+        assert_eq!(names("#holiday photo"), ["photo.jpg"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

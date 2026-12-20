@@ -1,4 +1,4 @@
-//! Settings window for the right-click "New ▸" menu: add, edit, reorder and
+//! Settings → New File Types: the right-click "New ▸" menu: add, edit, reorder and
 //! remove file types. Changes go straight into `Settings::new_file_types` and
 //! are saved with the other settings (state.json).
 
@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub struct Editor {
-    pub open: bool,
     /// Row whose contents/template are being edited.
     expanded: Option<usize>,
     /// "Reset to defaults" was clicked once; the next click resets.
@@ -22,117 +21,92 @@ enum RowOp {
 }
 
 impl Editor {
-    pub fn show(&mut self, ctx: &egui::Context, types: &mut Vec<NewFileType>) {
-        if !self.open {
-            return;
-        }
-        let mut open = true;
-        egui::Window::new("New file types")
-            .open(&mut open)
-            .default_width(640.0)
-            .resizable(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("These appear under New ▸ in the right-click menu of a folder view. Changes are saved automatically.")
-                        .weak(),
-                );
-                ui.add_space(4.0);
-                let mut op = None;
-                egui::ScrollArea::vertical()
-                    .max_height(440.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(52.0);
-                            ui.add_sized([150.0, 16.0], egui::Label::new(RichText::new("Menu label").strong()));
-                            ui.add_sized([190.0, 16.0], egui::Label::new(RichText::new("File name").strong()));
-                            ui.label(RichText::new("Contents").strong());
-                        });
-                        let n = types.len();
-                        for (i, t) in types.iter_mut().enumerate() {
-                            let problem = t.problem();
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(i > 0, egui::Button::new("⏶").small())
-                                    .on_hover_text("Move up")
-                                    .clicked()
-                                {
-                                    op = Some(RowOp::Up(i));
-                                }
-                                if ui
-                                    .add_enabled(i + 1 < n, egui::Button::new("⏷").small())
-                                    .on_hover_text("Move down")
-                                    .clicked()
-                                {
-                                    op = Some(RowOp::Down(i));
-                                }
-                                ui.add(egui::TextEdit::singleline(&mut t.label).desired_width(140.0));
-                                ui.add(egui::TextEdit::singleline(&mut t.file_name).desired_width(180.0));
-                                let has_template = t.template.as_ref().is_some_and(|p| !p.as_os_str().is_empty());
-                                let summary = if has_template {
-                                    "Copy of a file".to_string()
-                                } else if t.content.is_empty() {
-                                    "Empty".to_string()
-                                } else {
-                                    format!("Text, {} line(s)", t.content.lines().count().max(1))
-                                };
-                                let expanded = self.expanded == Some(i);
-                                if ui
-                                    .selectable_label(expanded, format!("{summary} ✏"))
-                                    .on_hover_text("Edit contents")
-                                    .clicked()
-                                {
-                                    self.expanded = if expanded { None } else { Some(i) };
-                                }
-                                if ui.button("✕").on_hover_text("Remove").clicked() {
-                                    op = Some(RowOp::Remove(i));
-                                }
-                                if let Some(p) = &problem {
-                                    ui.colored_label(ui.visuals().warn_fg_color, "⚠")
-                                        .on_hover_text(format!("Not shown in the menu: {p}"));
-                                }
-                            });
-                            if self.expanded == Some(i) {
-                                contents_editor(ui, t);
-                            }
-                        }
-                    });
-                if let Some(op) = op {
-                    self.apply(op, types);
+    /// The list editor, drawn inside the settings page.
+    pub fn ui(&mut self, ui: &mut egui::Ui, types: &mut Vec<NewFileType>) {
+        let mut op = None;
+        ui.horizontal(|ui| {
+            ui.add_space(52.0);
+            ui.add_sized([150.0, 16.0], egui::Label::new(RichText::new("Menu label").strong()));
+            ui.add_sized([190.0, 16.0], egui::Label::new(RichText::new("File name").strong()));
+            ui.label(RichText::new("Contents").strong());
+        });
+        let n = types.len();
+        for (i, t) in types.iter_mut().enumerate() {
+            let problem = t.problem();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("⏶").small())
+                    .on_hover_text("Move up")
+                    .clicked()
+                {
+                    op = Some(RowOp::Up(i));
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("➕ Add file type").clicked() {
-                        types.push(NewFileType {
-                            label: "My file type".into(),
-                            file_name: "New File.txt".into(),
-                            ..Default::default()
-                        });
-                        self.expanded = Some(types.len() - 1);
-                    }
-                    let reset = if self.confirm_reset {
-                        "Click again to reset"
-                    } else {
-                        "Reset to defaults"
-                    };
-                    let r = ui.button(reset).on_hover_text("Replace the list with the built-in file types");
-                    if r.clicked() {
-                        if self.confirm_reset {
-                            *types = NewFileType::defaults();
-                            self.expanded = None;
-                        }
-                        self.confirm_reset = !self.confirm_reset;
-                    } else if !r.hovered() && ui.input(|i| i.pointer.any_click()) {
-                        self.confirm_reset = false;
-                    }
-                });
+                if ui
+                    .add_enabled(i + 1 < n, egui::Button::new("⏷").small())
+                    .on_hover_text("Move down")
+                    .clicked()
+                {
+                    op = Some(RowOp::Down(i));
+                }
+                ui.add(egui::TextEdit::singleline(&mut t.label).desired_width(140.0));
+                ui.add(egui::TextEdit::singleline(&mut t.file_name).desired_width(180.0));
+                let has_template = t.template.as_ref().is_some_and(|p| !p.as_os_str().is_empty());
+                let summary = if has_template {
+                    "Copy of a file".to_string()
+                } else if t.content.is_empty() {
+                    "Empty".to_string()
+                } else {
+                    format!("Text, {} line(s)", t.content.lines().count().max(1))
+                };
+                let expanded = self.expanded == Some(i);
+                if ui
+                    .selectable_label(expanded, format!("{summary} ✏"))
+                    .on_hover_text("Edit contents")
+                    .clicked()
+                {
+                    self.expanded = if expanded { None } else { Some(i) };
+                }
+                if ui.button("✕").on_hover_text("Remove").clicked() {
+                    op = Some(RowOp::Remove(i));
+                }
+                if let Some(p) = &problem {
+                    ui.colored_label(ui.visuals().warn_fg_color, "⚠")
+                        .on_hover_text(format!("Not shown in the menu: {p}"));
+                }
             });
-        if !open {
-            self.open = false;
-            self.expanded = None;
-            self.confirm_reset = false;
+            if self.expanded == Some(i) {
+                contents_editor(ui, t);
+            }
         }
+        if let Some(op) = op {
+            self.apply(op, types);
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("➕ Add file type").clicked() {
+                types.push(NewFileType {
+                    label: "My file type".into(),
+                    file_name: "New File.txt".into(),
+                    ..Default::default()
+                });
+                self.expanded = Some(types.len() - 1);
+            }
+            let reset = if self.confirm_reset {
+                "Click again to reset"
+            } else {
+                "Reset to defaults"
+            };
+            let r = ui.button(reset).on_hover_text("Replace the list with the built-in file types");
+            if r.clicked() {
+                if self.confirm_reset {
+                    *types = NewFileType::defaults();
+                    self.expanded = None;
+                }
+                self.confirm_reset = !self.confirm_reset;
+            } else if !r.hovered() && ui.input(|i| i.pointer.any_click()) {
+                self.confirm_reset = false;
+            }
+        });
     }
 
     fn apply(&mut self, op: RowOp, types: &mut Vec<NewFileType>) {

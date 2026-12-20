@@ -6,15 +6,16 @@
 //! * If the current folder vanishes, the view walks up to the nearest
 //!   existing parent instead of breaking.
 
-use crate::config::NewFileType;
+use crate::config::{ColumnId, Columns, NewFileType};
 use crate::fsutil::{self, Entry};
+use crate::meta::{self, FolderMeta};
 use crate::plugin::{FileDrag, LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
 use crate::shortcuts::{Action, Shortcuts};
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, Key, Modifiers, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use notify::{RecursiveMode, Watcher};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +33,22 @@ struct ListResult {
     generation: u64,
     path: PathBuf,
     result: std::io::Result<Vec<Entry>>,
+    /// Only when tags are enabled: this folder's `.fileforge.json` and the own
+    /// tags of each subfolder (stored inside that subfolder).
+    tags: Option<TagLoad>,
+}
+
+/// A folder's metadata and the own tags of its subfolders (by name).
+type TagLoad = (std::io::Result<FolderMeta>, HashMap<String, Vec<String>>);
+
+/// The "Tags" dialog for the selected items.
+struct TagEdit {
+    /// (full path, is folder)
+    items: Vec<(PathBuf, bool)>,
+    input: String,
+    /// Frames spent asking for keyboard focus (the menu that opened the
+    /// dialog may still hold it for a frame or two).
+    focus_frames: u8,
 }
 
 pub struct FilesView {
@@ -70,6 +87,17 @@ pub struct FilesView {
     status_rx: Option<Receiver<String>>,
     /// Select this name once the next listing arrives (e.g. after "new folder").
     select_after_load: Option<(String, bool)>,
+    /// Tags are enabled in the settings.
+    tags_on: bool,
+    /// This folder's metadata (tags of its files).
+    meta: FolderMeta,
+    /// Own tags of the subfolders, by name.
+    dir_tags: HashMap<String, Vec<String>>,
+    tag_edit: Option<TagEdit>,
+    /// Last metadata error shown, so it isn't repeated on every reload.
+    meta_error: Option<String>,
+    /// Tags seen in this folder or just added, for the sidebar (flushed in `ui`).
+    pending_tags: Vec<String>,
 }
 
 impl FilesView {
@@ -105,6 +133,12 @@ impl FilesView {
             drop_hover: None,
             status_rx: None,
             select_after_load: None,
+            tags_on: false,
+            meta: FolderMeta::default(),
+            dir_tags: HashMap::new(),
+            tag_edit: None,
+            meta_error: None,
+            pending_tags: Vec::new(),
         };
         v.go(fsutil::nearest_existing(&path), true, true);
         v
@@ -165,12 +199,241 @@ impl FilesView {
         let generation = self.generation;
         let path = self.path.clone();
         let ctx = self.ctx.clone();
+        let tags_on = self.tags_on;
         std::thread::spawn(move || {
             let result = fsutil::list_dir(&path);
-            let _ = tx.send(ListResult { generation, path, result });
+            let tags = match (&result, tags_on) {
+                (Ok(entries), true) => Some(load_tags(&path, entries)),
+                _ => None,
+            };
+            let _ = tx.send(ListResult {
+                generation,
+                path,
+                result,
+                tags,
+            });
             ctx.request_repaint();
         });
         self.loading = Some(rx);
+    }
+
+    /// Tags of a listed item.
+    fn item_tags(&self, e: &Entry) -> &[String] {
+        if !self.tags_on {
+            return &[];
+        }
+        if e.is_dir {
+            self.dir_tags.get(&e.name).map_or(&[], Vec::as_slice)
+        } else {
+            self.meta.tags(&e.name)
+        }
+    }
+
+    /// Re-reads the tags after an edit made here (the watcher reload comes later).
+    fn refresh_tags(&mut self, edited_dirs: &[PathBuf]) {
+        match meta::load(&self.path) {
+            Ok(m) => self.meta = m,
+            Err(e) => self.pending_status = Some(format!("Tags: {e}")),
+        }
+        for d in edited_dirs.iter().filter(|d| !fsutil::same_path(d, &self.path)) {
+            if let Some(name) = d.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                match meta::tags_of(d, true) {
+                    Ok(t) if !t.is_empty() => {
+                        self.dir_tags.insert(name, t);
+                    }
+                    _ => {
+                        self.dir_tags.remove(&name);
+                    }
+                }
+            }
+        }
+        self.rebuild_visible();
+    }
+
+    fn open_tag_editor(&mut self) {
+        let items: Vec<(PathBuf, bool)> = self
+            .selected_paths()
+            .into_iter()
+            .filter(|p| p.file_name().is_some_and(|n| n != meta::FILE_NAME))
+            .map(|p| {
+                let is_dir = p.is_dir();
+                (p, is_dir)
+            })
+            .collect();
+        if !items.is_empty() {
+            self.tag_edit = Some(TagEdit {
+                items,
+                input: String::new(),
+                focus_frames: 0,
+            });
+        }
+    }
+
+    /// Current tags of an item in the tag dialog.
+    fn tags_for_path(&self, p: &Path, is_dir: bool) -> Vec<String> {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if is_dir && fsutil::same_path(p, &self.path) {
+            self.meta.own.tags.clone() // this folder itself
+        } else if is_dir {
+            self.dir_tags.get(&name).cloned().unwrap_or_default()
+        } else {
+            self.meta.tags(&name).to_vec()
+        }
+    }
+
+    /// Every tag used in this folder, for suggestions.
+    fn folder_tags(&self) -> Vec<String> {
+        let all = self
+            .meta
+            .entries
+            .values()
+            .flat_map(|m| m.tags.iter())
+            .chain(self.dir_tags.values().flatten())
+            .chain(self.meta.own.tags.iter())
+            .cloned();
+        let mut v = meta::normalize(all);
+        v.sort_by_key(|t| t.to_lowercase());
+        v
+    }
+
+    fn tag_dialog(&mut self, ctx: &egui::Context) {
+        let Some(edit) = &mut self.tag_edit else { return };
+        let items = edit.items.clone();
+        let n = items.len();
+        let current: Vec<Vec<String>> = items.iter().map(|(p, d)| self.tags_for_path(p, *d)).collect();
+        // Tags in display order with how many of the items have them.
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for t in current.iter().flatten() {
+            match counts.iter_mut().find(|(c, _)| c.eq_ignore_ascii_case(t)) {
+                Some((_, k)) => *k += 1,
+                None => counts.push((t.clone(), 1)),
+            }
+        }
+        let suggestions: Vec<String> = self
+            .folder_tags()
+            .into_iter()
+            .filter(|t| !counts.iter().any(|(c, k)| c.eq_ignore_ascii_case(t) && *k == n))
+            .collect();
+        let title = match items.as_slice() {
+            [(p, _)] => format!("Tags of “{}”", p.file_name().unwrap_or_default().to_string_lossy()),
+            _ => format!("Tags of {n} items"),
+        };
+
+        let mut add: Vec<String> = Vec::new();
+        let mut remove: Option<String> = None;
+        let mut close = false;
+        let edit = self.tag_edit.as_mut().unwrap();
+        let resp = egui::Modal::new(egui::Id::unique(("ff_tag_dialog", &self.path))).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(title);
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if counts.is_empty() {
+                    ui.label(RichText::new("No tags yet").weak());
+                }
+                for (t, k) in &counts {
+                    let label = if *k < n { format!("{t} ({k}/{n})") } else { t.clone() };
+                    if tag_chip(ui, &label, t, true)
+                        .on_hover_text(if *k < n {
+                            "Click ✕ to remove from all. Only some of the selected items have this tag."
+                        } else {
+                            "Click to remove"
+                        })
+                        .clicked()
+                    {
+                        remove = Some(t.clone());
+                    }
+                    if *k < n && ui.small_button("+").on_hover_text("Add to all selected items").clicked() {
+                        add.push(t.clone());
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let add_clicked = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add_enabled(!edit.input.trim().is_empty(), egui::Button::new("Add"));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut edit.input)
+                                .hint_text("New tag (commas for several)")
+                                .desired_width(ui.available_width()),
+                        );
+                        if !r.has_focus() && edit.focus_frames < 10 {
+                            r.request_focus();
+                            edit.focus_frames += 1;
+                        } else if r.has_focus() {
+                            edit.focus_frames = 10;
+                        }
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if enter {
+                            r.request_focus();
+                        }
+                        enter || b.clicked()
+                    })
+                    .inner;
+                if add_clicked {
+                    add.extend(edit.input.split(',').map(str::to_string));
+                    edit.input.clear();
+                }
+            });
+            if !suggestions.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Used in this folder").small().weak());
+                ui.horizontal_wrapped(|ui| {
+                    for t in &suggestions {
+                        if tag_chip(ui, t, t, false).on_hover_text("Click to add").clicked() {
+                            add.push(t.clone());
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Saved in {} (hidden) in the folder", meta::FILE_NAME))
+                        .small()
+                        .weak(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        if resp.should_close() {
+            close = true;
+        }
+        // Done or a click outside keeps what was typed but not yet added; Esc drops it.
+        if close && !escape {
+            add.extend(edit.input.split(',').map(str::to_string));
+        }
+
+        let add = meta::normalize(add);
+        if !add.is_empty() || remove.is_some() {
+            let mut errors = Vec::new();
+            for (p, is_dir) in &items {
+                let res = meta::edit_tags(p, *is_dir, |tags| {
+                    if let Some(r) = &remove {
+                        tags.retain(|t| !t.eq_ignore_ascii_case(r));
+                    }
+                    tags.extend(add.iter().cloned());
+                });
+                if let Err(e) = res {
+                    errors.push(e.to_string());
+                }
+            }
+            if let Some(e) = errors.first() {
+                self.pending_status = Some(format!("Could not save tags: {e}"));
+            }
+            let dirs: Vec<PathBuf> = items.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
+            self.refresh_tags(&dirs);
+            self.pending_tags.extend(add);
+        }
+        if close {
+            self.tag_edit = None;
+        }
     }
 
     fn poll_loading(&mut self) {
@@ -183,6 +446,30 @@ impl FilesView {
         match res.result {
             Ok(entries) => {
                 self.error = None;
+                match res.tags {
+                    Some((folder, dirs)) => {
+                        match folder {
+                            Ok(m) => {
+                                self.meta = m;
+                                self.meta_error = None;
+                            }
+                            Err(e) => {
+                                self.meta = FolderMeta::default();
+                                let msg = format!("Tags can't be read: {e}");
+                                if self.meta_error.as_ref() != Some(&msg) {
+                                    self.pending_status = Some(msg.clone());
+                                    self.meta_error = Some(msg);
+                                }
+                            }
+                        }
+                        self.dir_tags = dirs;
+                        self.pending_tags = self.folder_tags();
+                    }
+                    None => {
+                        self.meta = FolderMeta::default();
+                        self.dir_tags.clear();
+                    }
+                }
                 let cursor_name = self.cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i].name.clone());
                 self.entries = entries;
                 self.sort_entries();
@@ -244,12 +531,17 @@ impl FilesView {
     fn rebuild_visible(&mut self) {
         let f = self.filter.to_lowercase();
         let terms: Vec<&str> = f.split_whitespace().collect();
+        // "#tax" matches items with a tag starting with "tax"; other words match the name.
+        let matches = |e: &Entry, t: &str| match t.strip_prefix('#') {
+            Some(tag) if self.tags_on => self.item_tags(e).iter().any(|x| x.to_lowercase().starts_with(tag)),
+            _ => e.lower.contains(t),
+        };
         self.visible = self
             .entries
             .iter()
             .enumerate()
             .filter(|(_, e)| self.show_hidden || !e.hidden)
-            .filter(|(_, e)| terms.iter().all(|t| e.lower.contains(t)))
+            .filter(|(_, e)| terms.iter().all(|t| matches(e, t)))
             .map(|(i, _)| i)
             .collect();
         if let Some(c) = self.cursor
@@ -384,7 +676,7 @@ impl FilesView {
             *fsutil::clipboard().lock().unwrap() = None;
         }
         let done = self.start_status_job();
-        fsutil::paste_into(clip.paths, self.path.clone(), clip.cut, done);
+        fsutil::paste_into(clip.paths, self.path.clone(), clip.cut, self.tags_on, done);
     }
 
     /// Copy or move the selection into the linked folder view's folder.
@@ -466,7 +758,7 @@ impl FilesView {
     /// Background copy/move with a status message when done.
     fn transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool) {
         let done = self.start_status_job();
-        fsutil::paste_into(paths, target, cut, done);
+        fsutil::paste_into(paths, target, cut, self.tags_on, done);
     }
 
     fn delete_selection(&mut self) {
@@ -475,7 +767,7 @@ impl FilesView {
             return;
         }
         let done = self.start_status_job();
-        fsutil::trash_paths(paths, done);
+        fsutil::trash_paths(paths, self.tags_on, done);
     }
 
     fn new_folder(&mut self) {
@@ -512,6 +804,12 @@ impl FilesView {
         let to = self.path.join(&new);
         match std::fs::rename(&from, &to) {
             Ok(()) => {
+                if self.tags_on
+                    && to.is_file()
+                    && let Err(e) = meta::rename_entry(&self.path, &orig, &new)
+                {
+                    self.pending_status = Some(format!("Renamed, but its tags could not be updated: {e}"));
+                }
                 self.select_after_load = Some((new, false));
                 self.reload();
             }
@@ -661,7 +959,7 @@ impl FilesView {
                 cx.link_button(ui);
                 let fr = ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("🔍 Filter")
+                        .hint_text(if self.tags_on { "🔍 Filter, #tag" } else { "🔍 Filter" })
                         .desired_width(110.0),
                 );
                 if fr.changed() {
@@ -809,35 +1107,52 @@ impl FilesView {
         let mut sort_click: Option<SortKey> = None;
         let scroll_to = self.scroll_to.take();
         let weak = ui.visuals().weak_text_color();
+        let tags_on = self.tags_on;
+        let (folder_meta, dir_tags) = (&self.meta, &self.dir_tags);
 
+        let columns = cx.config.settings.file_columns.clone();
+        let shown = columns.shown(tags_on);
+        // Widths are kept per arrangement, so a moved column keeps sensible widths.
         let mut tb = TableBuilder::new(ui)
-            .id_salt("files_table")
+            .id_salt(("files_table", &shown))
             .striped(true)
             .resizable(true)
             .sense(Sense::click_and_drag())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .min_scrolled_height(0.0)
-            .max_scroll_height(height)
-            .column(Column::remainder().at_least(120.0).clip(true))
-            .column(Column::initial(80.0).at_least(40.0))
-            .column(Column::initial(130.0).at_least(60.0))
-            .column(Column::initial(60.0).at_least(30.0));
+            .max_scroll_height(height);
+        for id in &shown {
+            tb = tb.column(match id {
+                ColumnId::Name => Column::remainder().at_least(120.0).clip(true),
+                ColumnId::Tags => Column::initial(150.0).at_least(40.0).clip(true),
+                ColumnId::Size => Column::initial(80.0).at_least(40.0),
+                ColumnId::Modified => Column::initial(130.0).at_least(60.0),
+                ColumnId::Type => Column::initial(60.0).at_least(30.0),
+            });
+        }
         if let Some(r) = scroll_to {
             tb = tb.scroll_to_row(r, None);
         }
-        let arrow = |k: SortKey, s: &Self| {
-            if s.sort == k {
-                if s.sort_desc { " ⏷" } else { " ⏶" }
-            } else {
-                ""
-            }
-        };
-        let headers = [
-            (format!("Name{}", arrow(SortKey::Name, self)), SortKey::Name),
-            (format!("Size{}", arrow(SortKey::Size, self)), SortKey::Size),
-            (format!("Modified{}", arrow(SortKey::Modified, self)), SortKey::Modified),
-            (format!("Type{}", arrow(SortKey::Type, self)), SortKey::Type),
-        ];
+        let headers: Vec<(ColumnId, String, Option<SortKey>)> = shown
+            .iter()
+            .map(|&id| {
+                let key = sort_key(id);
+                let arrow = match key {
+                    Some(k) if k == self.sort => {
+                        if self.sort_desc {
+                            " ⏷"
+                        } else {
+                            " ⏶"
+                        }
+                    }
+                    _ => "",
+                };
+                (id, format!("{}{arrow}", id.label()), key)
+            })
+            .collect();
+        let mut header_cells: Vec<(ColumnId, egui::Rect)> = Vec::new();
+        let mut column_drag: Option<ColumnId> = None;
+        let mut new_columns: Option<Columns> = None;
         let rename_pos = self.rename.as_ref().and_then(|(o, _, _)| self.visible_pos(o));
         let mut drag_start: Option<usize> = None;
         let mut drop_hover: Option<PathBuf> = None;
@@ -846,10 +1161,26 @@ impl FilesView {
         let mut page_rows = 20usize;
 
         tb.header(row_h, |mut h| {
-            for (label, key) in &headers {
-                h.col(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(label).strong()).frame(false)).clicked() {
-                        sort_click = Some(*key);
+            for (id, label, key) in &headers {
+                let (rect, resp) = h.col(|ui| {
+                    ui.add(egui::Label::new(RichText::new(label).strong()).selectable(false).truncate());
+                });
+                header_cells.push((*id, rect));
+                let resp = resp.on_hover_text(match id {
+                    ColumnId::Tags => "Drag to move · right-click to show/hide columns · type #tag in the filter box to filter",
+                    _ => "Click to sort · drag to move · right-click to show/hide columns",
+                });
+                if resp.clicked()
+                    && let Some(k) = key
+                {
+                    sort_click = Some(*k);
+                }
+                if resp.drag_started() {
+                    column_drag = Some(*id);
+                }
+                resp.context_menu(|ui| {
+                    if let Some(c) = columns_menu(ui, &columns, tags_on) {
+                        new_columns = Some(c);
                     }
                 });
             }
@@ -862,50 +1193,75 @@ impl FilesView {
                 let is_sel = self.selected.contains(&e.name);
                 row.set_selected(is_sel);
                 let dim = e.hidden;
-                row.col(|ui| {
-                    if rename_pos == Some(pos) {
-                        let (_, text, focused) = self.rename.as_mut().unwrap();
-                        let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                        if !*focused {
-                            r.request_focus();
-                            // Select the stem like Explorer does.
-                            let stem_len = Path::new(text.as_str())
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().chars().count())
-                                .unwrap_or(0);
-                            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-                                let end = if e.is_dir { text.chars().count() } else { stem_len };
-                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(end),
-                                )));
-                                st.store(ui.ctx(), r.id);
-                            }
-                            *focused = true;
+                for id in &shown {
+                    match id {
+                        ColumnId::Name => {
+                            row.col(|ui| {
+                                if rename_pos == Some(pos) {
+                                    let (_, text, focused) = self.rename.as_mut().unwrap();
+                                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                                    if !*focused {
+                                        r.request_focus();
+                                        // Select the stem like Explorer does.
+                                        let stem_len = Path::new(text.as_str())
+                                            .file_stem()
+                                            .map(|s| s.to_string_lossy().chars().count())
+                                            .unwrap_or(0);
+                                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                                            let end = if e.is_dir { text.chars().count() } else { stem_len };
+                                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                                egui::text::CCursor::new(0),
+                                                egui::text::CCursor::new(end),
+                                            )));
+                                            st.store(ui.ctx(), r.id);
+                                        }
+                                        *focused = true;
+                                    }
+                                    if r.lost_focus() {
+                                        rename_done = Some(!ui.input(|i| i.key_pressed(Key::Escape)));
+                                    }
+                                } else {
+                                    let txt = format!("{}  {}", e.icon(), e.name);
+                                    let rt = if dim { RichText::new(txt).color(weak) } else { RichText::new(txt) };
+                                    ui.add(egui::Label::new(rt).truncate().selectable(false));
+                                }
+                            });
                         }
-                        if r.lost_focus() {
-                            rename_done = Some(!ui.input(|i| i.key_pressed(Key::Escape)));
+                        ColumnId::Tags => {
+                            let tags: &[String] = if e.is_dir {
+                                dir_tags.get(&e.name).map_or(&[], Vec::as_slice)
+                            } else {
+                                folder_meta.tags(&e.name)
+                            };
+                            row.col(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for t in tags {
+                                    tag_label(ui, t);
+                                }
+                            });
                         }
-                    } else {
-                        let txt = format!("{}  {}", e.icon(), e.name);
-                        let rt = if dim { RichText::new(txt).color(weak) } else { RichText::new(txt) };
-                        ui.add(egui::Label::new(rt).truncate().selectable(false));
+                        ColumnId::Size => {
+                            row.col(|ui| {
+                                if !e.is_dir {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.add(egui::Label::new(RichText::new(fsutil::format_size(e.size)).color(weak)).selectable(false));
+                                    });
+                                }
+                            });
+                        }
+                        ColumnId::Modified => {
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(RichText::new(fsutil::format_time(e.modified)).color(weak)).selectable(false));
+                            });
+                        }
+                        ColumnId::Type => {
+                            row.col(|ui| {
+                                let t = if e.is_dir { "Folder".to_string() } else { e.ext.to_uppercase() };
+                                ui.add(egui::Label::new(RichText::new(t).color(weak)).selectable(false).truncate());
+                            });
+                        }
                     }
-                });
-                row.col(|ui| {
-                    if !e.is_dir {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(fsutil::format_size(e.size)).color(weak)).selectable(false));
-                        });
-                    }
-                });
-                row.col(|ui| {
-                    ui.add(egui::Label::new(RichText::new(fsutil::format_time(e.modified)).color(weak)).selectable(false));
-                });
-                row.col(|ui| {
-                    let t = if e.is_dir { "Folder".to_string() } else { e.ext.to_uppercase() };
-                    ui.add(egui::Label::new(RichText::new(t).color(weak)).selectable(false).truncate());
-                });
+                }
                 let resp = row.response();
                 if resp.drag_started() {
                     drag_start = Some(pos);
@@ -937,7 +1293,7 @@ impl FilesView {
                     clicked = Some((pos, Modifiers::NONE));
                 }
                 resp.context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, e.is_dir, sc, new_types, linked_name.as_deref()) {
+                    if let Some(a) = item_menu(ui, e.is_dir, sc, new_types, linked_name.as_deref(), tags_on) {
                         ctx_action = Some((pos, a));
                         ui.close();
                     }
@@ -945,6 +1301,39 @@ impl FilesView {
             });
         });
 
+        // Moving a column: a line shows where it goes; release to drop it there.
+        if let Some(id) = column_drag {
+            egui::DragAndDrop::set_payload(&self.ctx, ColumnDrag(id));
+        }
+        if let Some(drag) = egui::DragAndDrop::payload::<ColumnDrag>(&self.ctx)
+            && let Some(pos) = self.ctx.pointer_latest_pos()
+        {
+            self.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            let target = header_cells
+                .iter()
+                .enumerate()
+                .find(|(_, (_, r))| r.contains(pos))
+                .map(|(i, (id, r))| {
+                    if pos.x < r.center().x {
+                        (Some(*id), r.left())
+                    } else {
+                        (header_cells.get(i + 1).map(|(n, _)| *n), r.right())
+                    }
+                });
+            if let Some((before, x)) = target {
+                let y = header_cells.first().map_or(0.0..=0.0, |(_, r)| r.y_range().into());
+                ui.painter()
+                    .vline(x, y, egui::Stroke::new(2.0, ui.visuals().selection.stroke.color));
+                if self.ctx.input(|i| i.pointer.any_released()) {
+                    let mut c = columns.clone();
+                    c.move_column(drag.0, before);
+                    new_columns = Some(c);
+                }
+            }
+        }
+        if let Some(c) = new_columns {
+            cx.set_columns(c);
+        }
         if let Some(k) = sort_click {
             if self.sort == k {
                 self.sort_desc = !self.sort_desc;
@@ -1022,6 +1411,7 @@ impl FilesView {
             }
             CtxAction::CopyToLinked => self.transfer_to_linked(false),
             CtxAction::MoveToLinked => self.transfer_to_linked(true),
+            CtxAction::Tags => self.open_tag_editor(),
             CtxAction::Rename => self.rename = Some((e.name.clone(), e.name.clone(), false)),
             CtxAction::Delete => self.delete_selection(),
             CtxAction::Favorite => cx.toggle_favorite(&dir),
@@ -1079,6 +1469,7 @@ enum CtxAction {
     Cut,
     CopyToLinked,
     MoveToLinked,
+    Tags,
     Rename,
     Delete,
     Favorite,
@@ -1086,7 +1477,14 @@ enum CtxAction {
 }
 
 /// `linked`: name of the linked folder view's folder, if there is one.
-fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts, types: &[NewFileType], linked: Option<&str>) -> Option<CtxAction> {
+fn item_menu(
+    ui: &mut egui::Ui,
+    is_dir: bool,
+    sc: &Shortcuts,
+    types: &[NewFileType],
+    linked: Option<&str>,
+    tags_on: bool,
+) -> Option<CtxAction> {
     let s = |x: &str| x.to_string();
     let mut items: Vec<Option<(String, String, CtxAction)>> = vec![Some((s("Open"), String::new(), CtxAction::Open))];
     if is_dir {
@@ -1113,6 +1511,9 @@ fn item_menu(ui: &mut egui::Ui, is_dir: bool, sc: &Shortcuts, types: &[NewFileTy
             sc.hint(Action::MoveToLinked),
             CtxAction::MoveToLinked,
         )));
+    }
+    if tags_on {
+        items.push(Some((s("🏷 Tags…"), String::new(), CtxAction::Tags)));
     }
     items.extend([
         Some((s("Copy path"), String::new(), CtxAction::CopyPath)),
@@ -1156,6 +1557,12 @@ impl View for FilesView {
         if self.show_hidden != cx.config.show_hidden {
             self.show_hidden = cx.config.show_hidden;
             self.rebuild_visible();
+        }
+        if self.tags_on != cx.config.settings.tags_enabled {
+            self.tags_on = cx.config.settings.tags_enabled;
+            self.tag_edit = None;
+            self.meta_error = None;
+            self.reload();
         }
         self.linked_target = cx.linked_folders.first().cloned();
         self.poll_loading();
@@ -1211,6 +1618,22 @@ impl View for FilesView {
                 bg_action = Some(5);
                 ui.close();
             }
+            if cx.config.settings.tags_enabled {
+                ui.separator();
+                if ui.button("🏷 Tags of this folder…").clicked() {
+                    bg_action = Some(6);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui
+                .button(format!("Delete {} files here…", meta::FILE_NAME))
+                .on_hover_text("Find and delete FileForge's data files in this folder and all its subfolders (asks first)")
+                .clicked()
+            {
+                bg_action = Some(7);
+                ui.close();
+            }
         });
         match bg_new {
             Some(NewItem::Folder) => self.new_folder(),
@@ -1228,6 +1651,14 @@ impl View for FilesView {
             Some(3) => cx.open_view("search", &dir, None, Placement::Tab),
             Some(4) => self.reload(),
             Some(5) => self.ctx.copy_text(dir.to_string_lossy().into_owned()),
+            Some(6) => {
+                self.tag_edit = Some(TagEdit {
+                    items: vec![(dir.clone(), true)],
+                    input: String::new(),
+                    focus_frames: 0,
+                });
+            }
+            Some(7) => cx.clean_meta(&dir),
             _ => {}
         }
 
@@ -1243,10 +1674,11 @@ impl View for FilesView {
         };
 
         self.drop_zone(ui, view_rect);
+        self.tag_dialog(&ui.ctx().clone());
 
         // Keyboard only when this view is active and nobody else has focus.
         let nobody_focused = ui.memory(|m| m.focused().is_none());
-        if cx.is_active && nobody_focused && self.rename.is_none() && self.address_edit.is_none() {
+        if cx.is_active && nobody_focused && self.rename.is_none() && self.address_edit.is_none() && self.tag_edit.is_none() {
             self.handle_keys(ui, page, cx.shortcuts);
         }
 
@@ -1270,6 +1702,14 @@ impl View for FilesView {
                 s += " · loading…";
             }
             ui.label(RichText::new(s).small().weak());
+            if self.tags_on && !self.meta.own.tags.is_empty() {
+                ui.separator();
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.label(RichText::new("This folder:").small().weak());
+                for t in &self.meta.own.tags {
+                    tag_label(ui, t);
+                }
+            }
         });
 
         // Flush deferred requests.
@@ -1281,6 +1721,9 @@ impl View for FilesView {
         }
         if let Some(s) = self.pending_status.take() {
             cx.status(s);
+        }
+        if !self.pending_tags.is_empty() {
+            cx.tags_seen(std::mem::take(&mut self.pending_tags));
         }
     }
 
@@ -1368,4 +1811,215 @@ fn with_hint(label: &str, sc: &Shortcuts, a: Action) -> String {
 /// Menu entry with its (configurable) shortcut right-aligned.
 fn menu_item(ui: &mut egui::Ui, label: &str, shortcut: &str) -> egui::Response {
     ui.add(egui::Button::new(label).shortcut_text(shortcut))
+}
+
+/// Drag-and-drop payload while a column header is being moved.
+struct ColumnDrag(ColumnId);
+
+fn sort_key(id: ColumnId) -> Option<SortKey> {
+    match id {
+        ColumnId::Name => Some(SortKey::Name),
+        ColumnId::Size => Some(SortKey::Size),
+        ColumnId::Modified => Some(SortKey::Modified),
+        ColumnId::Type => Some(SortKey::Type),
+        ColumnId::Tags => None,
+    }
+}
+
+/// Right-click on a column header, like Explorer: tick the columns to show.
+fn columns_menu(ui: &mut egui::Ui, columns: &Columns, tags_on: bool) -> Option<Columns> {
+    let mut out = None;
+    let current = columns.normalized();
+    for c in &current.0 {
+        if c.id == ColumnId::Tags && !tags_on {
+            continue;
+        }
+        let mut visible = c.visible;
+        let r = ui.add_enabled(c.id != ColumnId::Name, egui::Checkbox::new(&mut visible, c.id.label()));
+        if r.changed() {
+            let mut n = current.clone();
+            n.set_visible(c.id, visible);
+            out = Some(n);
+        }
+    }
+    ui.separator();
+    if ui.button("Reset columns").clicked() {
+        out = Some(Columns::default());
+        ui.close();
+    }
+    out
+}
+
+/// Worker-thread part of a listing with tags on: reads this folder's
+/// metadata (fixing up files renamed outside FileForge) and the own tags of
+/// every subfolder.
+fn load_tags(dir: &Path, entries: &[Entry]) -> TagLoad {
+    let listing: Vec<(String, bool, u64, Option<u64>)> = entries
+        .iter()
+        .map(|e| (e.name.clone(), e.is_dir, e.size, meta::unix_secs(e.modified)))
+        .collect();
+    let folder = meta::update(dir, |m| {
+        let changed = m.reconcile(&listing);
+        (changed, m.clone())
+    });
+    let dirs = entries
+        .iter()
+        .filter(|e| e.is_dir)
+        .filter_map(|e| {
+            let tags = meta::load(&dir.join(&e.name)).ok()?.own.tags;
+            (!tags.is_empty()).then(|| (e.name.clone(), tags))
+        })
+        .collect();
+    (folder, dirs)
+}
+
+/// Colours of a tag (fill, outline, text); they follow the tag's name.
+fn chip_colors(ui: &egui::Ui, tag: &str) -> (egui::Color32, egui::Color32, egui::Color32) {
+    const HUES: [(u8, u8, u8); 8] = [
+        (86, 156, 245),
+        (80, 200, 120),
+        (235, 87, 87),
+        (240, 200, 70),
+        (180, 120, 240),
+        (60, 190, 200),
+        (240, 140, 60),
+        (220, 100, 170),
+    ];
+    let h = tag
+        .to_lowercase()
+        .bytes()
+        .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let (r, g, b) = HUES[h as usize % HUES.len()];
+    let base = egui::Color32::from_rgb(r, g, b);
+    let text = if ui.visuals().dark_mode {
+        base.lerp_to_gamma(egui::Color32::WHITE, 0.45)
+    } else {
+        base.lerp_to_gamma(egui::Color32::BLACK, 0.45)
+    };
+    (base.gamma_multiply(0.22), base.gamma_multiply(0.6), text)
+}
+
+/// A clickable tag (in the tag dialog). With `removable` it shows a ✕.
+pub(crate) fn tag_chip(ui: &mut egui::Ui, label: &str, tag: &str, removable: bool) -> egui::Response {
+    let (fill, stroke, text) = chip_colors(ui, tag);
+    let label = if removable { format!("{label}  ✕") } else { label.to_string() };
+    let button = egui::Button::new(RichText::new(label).small().color(text))
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(8.0)
+        .min_size(egui::vec2(0.0, 16.0));
+    ui.add(button)
+}
+
+/// A tag for display only (clicks go to whatever is behind it, e.g. the row).
+fn tag_label(ui: &mut egui::Ui, tag: &str) {
+    let (fill, stroke, text) = chip_colors(ui, tag);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(5, 0))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(tag).small().color(text)).selectable(false));
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    /// Drives the real view headlessly: select a file, open the tag dialog,
+    /// type a tag and press Enter.
+    #[test]
+    fn adding_a_tag_in_the_dialog_saves_it() {
+        let dir = std::env::temp_dir().join(format!("ff_tagdlg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+
+        let ctx = egui::Context::default();
+        let mut config = Config::default();
+        config.settings.tags_enabled = true;
+        let shortcuts = Shortcuts::default();
+        let mut view = FilesView::new(ctx.clone(), dir.clone());
+        let frame = |view: &mut FilesView, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            let mut full = ctx.run_ui(raw, |ui| {
+                let mut link = None;
+                let mut cx = ViewCtx {
+                    tab_id: 1,
+                    link: &mut link,
+                    is_active: true,
+                    config: &config,
+                    shortcuts: &shortcuts,
+                    linked_folders: Vec::new(),
+                    out: &mut out,
+                };
+                view.ui(ui, &mut cx);
+            });
+            full.textures_delta.clear();
+            out
+        };
+        for _ in 0..50 {
+            frame(&mut view, vec![]);
+            if view.loading.is_none() && !view.entries.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        view.selected = HashSet::from(["a.txt".to_string()]);
+        view.open_tag_editor();
+        assert!(view.tag_edit.is_some());
+        frame(&mut view, vec![]);
+        frame(&mut view, vec![egui::Event::Text("work".into())]);
+        assert_eq!(view.tag_edit.as_ref().unwrap().input, "work", "typing reaches the field");
+        let enter = |pressed| egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut view, vec![enter(true)]);
+        frame(&mut view, vec![enter(false)]);
+        assert_eq!(meta::tags_of(&dir.join("a.txt"), false).unwrap(), ["work"]);
+        assert!(view.tag_edit.is_some(), "Enter keeps the dialog open for more tags");
+
+        // Typed but not added with Enter: clicking outside the dialog still saves it.
+        frame(&mut view, vec![egui::Event::Text("later".into())]);
+        let corner = egui::pos2(5.0, 5.0);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: corner,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut view, vec![egui::Event::PointerMoved(corner), click(true)]);
+        frame(&mut view, vec![click(false)]);
+        frame(&mut view, vec![]);
+        assert!(view.tag_edit.is_none(), "clicking outside closes the dialog");
+        assert_eq!(meta::tags_of(&dir.join("a.txt"), false).unwrap(), ["work", "later"]);
+
+        // Esc closes without adding what was typed.
+        view.open_tag_editor();
+        frame(&mut view, vec![]);
+        frame(&mut view, vec![egui::Event::Text("nope".into())]);
+        let esc = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut view, vec![esc]);
+        assert!(view.tag_edit.is_none());
+        assert_eq!(meta::tags_of(&dir.join("a.txt"), false).unwrap(), ["work", "later"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

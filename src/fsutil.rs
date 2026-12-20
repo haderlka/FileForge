@@ -385,8 +385,9 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// Copies or moves `paths` into `dest_dir` on a background thread.
-/// `done` is called with a status message when finished.
-pub fn paste_into(paths: Vec<PathBuf>, dest_dir: PathBuf, cut: bool, done: impl FnOnce(String) + Send + 'static) {
+/// `done` is called with a status message when finished. With `tags`, the
+/// tags of copied/moved files go along (see `meta`).
+pub fn paste_into(paths: Vec<PathBuf>, dest_dir: PathBuf, cut: bool, tags: bool, done: impl FnOnce(String) + Send + 'static) {
     std::thread::spawn(move || {
         let mut ok = 0;
         let mut errors = Vec::new();
@@ -401,6 +402,7 @@ pub fn paste_into(paths: Vec<PathBuf>, dest_dir: PathBuf, cut: bool, done: impl 
                 continue;
             }
             let target = unique_target(&dest_dir, &name);
+            let is_file = !src.is_dir();
             let res = if cut {
                 fs::rename(src, &target).or_else(|_| {
                     copy_recursive(src, &target)?;
@@ -414,7 +416,15 @@ pub fn paste_into(paths: Vec<PathBuf>, dest_dir: PathBuf, cut: bool, done: impl 
                 copy_recursive(src, &target)
             };
             match res {
-                Ok(()) => ok += 1,
+                Ok(()) => {
+                    ok += 1;
+                    if tags
+                        && is_file
+                        && let Err(e) = crate::meta::transfer_entry(src, &target, cut)
+                    {
+                        errors.push(format!("{name}: tags not carried over: {e}"));
+                    }
+                }
                 Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
@@ -428,11 +438,29 @@ pub fn paste_into(paths: Vec<PathBuf>, dest_dir: PathBuf, cut: bool, done: impl 
     });
 }
 
-pub fn trash_paths(paths: Vec<PathBuf>, done: impl FnOnce(String) + Send + 'static) {
+/// Moves `paths` to the Recycle Bin. With `tags`, the tag entries of deleted
+/// files are removed too (a folder's own tags go to the bin with it).
+pub fn trash_paths(paths: Vec<PathBuf>, tags: bool, done: impl FnOnce(String) + Send + 'static) {
     std::thread::spawn(move || {
         let n = paths.len();
+        let files: Vec<PathBuf> = paths.iter().filter(|p| !p.is_dir()).cloned().collect();
         let msg = match trash::delete_all(&paths) {
-            Ok(()) => format!("Moved {n} item(s) to the Recycle Bin"),
+            Ok(()) => {
+                if tags {
+                    let mut by_dir: std::collections::BTreeMap<PathBuf, Vec<String>> = Default::default();
+                    for f in &files {
+                        if let (Some(d), Some(name)) = (f.parent(), f.file_name()) {
+                            by_dir.entry(d.to_path_buf()).or_default().push(name.to_string_lossy().into_owned());
+                        }
+                    }
+                    for (d, names) in by_dir {
+                        if let Err(e) = crate::meta::remove_entries(&d, &names) {
+                            report(format!("Could not update tags in {}: {e}", d.display()));
+                        }
+                    }
+                }
+                format!("Moved {n} item(s) to the Recycle Bin")
+            }
             Err(e) => format!("Delete failed: {e}"),
         };
         done(msg);

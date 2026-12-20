@@ -1,6 +1,7 @@
 //! Persistent app state. Everything lives in ONE file:
-//! `%APPDATA%\FileForge\config\state.json` — nothing is ever written into the
-//! folders you browse.
+//! `%APPDATA%\FileForge\config\state.json`. The only thing ever written into
+//! the folders you browse is the hidden `.fileforge.json` that holds tags, and
+//! only when tags are enabled (see `meta`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -24,6 +25,9 @@ pub struct Config {
     pub layout: Option<serde_json::Value>,
     pub window: Option<WindowState>,
     pub settings: Settings,
+    /// Tags seen while browsing or added here, for the sidebar. Only a list
+    /// of names; the tags themselves live in the folders' `.fileforge.json`.
+    pub known_tags: Vec<String>,
 }
 
 /// Main window placement, restored on the next start.
@@ -41,6 +45,103 @@ pub enum Theme {
     System,
     Dark,
     Light,
+}
+
+/// A column of the file views.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColumnId {
+    Name,
+    Tags,
+    Size,
+    Modified,
+    Type,
+}
+
+impl ColumnId {
+    pub const ALL: [ColumnId; 5] = [ColumnId::Name, ColumnId::Tags, ColumnId::Size, ColumnId::Modified, ColumnId::Type];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColumnId::Name => "Name",
+            ColumnId::Tags => "Tags",
+            ColumnId::Size => "Size",
+            ColumnId::Modified => "Modified",
+            ColumnId::Type => "Type",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileColumn {
+    pub id: ColumnId,
+    pub visible: bool,
+}
+
+/// Column order and visibility, shared by all file views. Drag a header to
+/// move a column; right-click a header to show or hide columns.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(transparent)]
+pub struct Columns(pub Vec<FileColumn>);
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self(ColumnId::ALL.iter().map(|&id| FileColumn { id, visible: true }).collect())
+    }
+}
+
+impl Columns {
+    /// Every column exactly once (missing ones appended, duplicates dropped),
+    /// and Name always visible. Repairs old or hand-edited state files.
+    pub fn normalized(&self) -> Self {
+        let mut v: Vec<FileColumn> = Vec::new();
+        for c in &self.0 {
+            if !v.iter().any(|x| x.id == c.id) {
+                v.push(*c);
+            }
+        }
+        for id in ColumnId::ALL {
+            if !v.iter().any(|x| x.id == id) {
+                v.push(FileColumn { id, visible: true });
+            }
+        }
+        for c in &mut v {
+            if c.id == ColumnId::Name {
+                c.visible = true;
+            }
+        }
+        Self(v)
+    }
+
+    /// The columns to draw, in order. Tags only while tags are enabled.
+    pub fn shown(&self, tags_on: bool) -> Vec<ColumnId> {
+        self.normalized()
+            .0
+            .into_iter()
+            .filter(|c| c.visible && (c.id != ColumnId::Tags || tags_on))
+            .map(|c| c.id)
+            .collect()
+    }
+
+    pub fn set_visible(&mut self, id: ColumnId, visible: bool) {
+        let mut n = self.normalized();
+        if let Some(c) = n.0.iter_mut().find(|c| c.id == id) {
+            c.visible = visible || id == ColumnId::Name;
+        }
+        *self = n;
+    }
+
+    /// Moves column `id` right before `before`, or to the end for None.
+    pub fn move_column(&mut self, id: ColumnId, before: Option<ColumnId>) {
+        let mut n = self.normalized();
+        if before == Some(id) {
+            return;
+        }
+        let Some(from) = n.0.iter().position(|c| c.id == id) else { return };
+        let c = n.0.remove(from);
+        let to = before.and_then(|b| n.0.iter().position(|x| x.id == b)).unwrap_or(n.0.len());
+        n.0.insert(to, c);
+        *self = n;
+    }
 }
 
 /// An entry of the right-click "New ▸" menu.
@@ -130,6 +231,13 @@ pub struct Settings {
     pub theme: Theme,
     /// The right-click "New ▸" menu, editable in the settings.
     pub new_file_types: Vec<NewFileType>,
+    /// Tags on files and folders, stored in a hidden `.fileforge.json` per
+    /// folder. Off by default because it writes into your folders.
+    pub tags_enabled: bool,
+    /// Tags section in the sidebar (shown only while tags are enabled).
+    pub show_tags: bool,
+    /// Column order and visibility of the file views.
+    pub file_columns: Columns,
 }
 
 impl Default for Settings {
@@ -146,6 +254,9 @@ impl Default for Settings {
             sidebar_width: 190.0,
             theme: Theme::System,
             new_file_types: NewFileType::defaults(),
+            tags_enabled: false,
+            show_tags: true,
+            file_columns: Columns::default(),
         }
     }
 }
@@ -222,6 +333,31 @@ impl Config {
             self.favorites.push(p.to_path_buf());
         }
     }
+
+    /// Adds tags to the sidebar list (sorted, no duplicates ignoring case).
+    pub fn remember_tags<'a>(&mut self, tags: impl IntoIterator<Item = &'a String>) {
+        let mut changed = false;
+        for t in tags {
+            if !self.known_tags.iter().any(|k| k.eq_ignore_ascii_case(t)) {
+                self.known_tags.push(t.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.known_tags.sort_by_key(|t| t.to_lowercase());
+        }
+    }
+
+    /// Drag and drop in the sidebar: moves favorite `from` into the gap
+    /// `gap` (0 = before the first, `len` = after the last).
+    pub fn move_favorite(&mut self, from: usize, gap: usize) {
+        if from >= self.favorites.len() || gap > self.favorites.len() {
+            return;
+        }
+        let p = self.favorites.remove(from);
+        let to = if gap > from { gap - 1 } else { gap };
+        self.favorites.insert(to, p);
+    }
 }
 
 fn frecency(v: &Visit) -> f64 {
@@ -250,6 +386,7 @@ mod tests {
         assert!(c.settings.restore_session && c.settings.show_recent);
         assert_eq!(c.settings.recent_count, 10);
         assert_eq!(c.settings.new_file_types, NewFileType::defaults());
+        assert!(!c.settings.tags_enabled, "tags are opt-in");
     }
 
     #[test]
@@ -275,6 +412,56 @@ mod tests {
             };
             assert!(t.problem().is_some(), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn favorites_reorder() {
+        let mut c = Config {
+            favorites: ["a", "b", "c", "d"].map(PathBuf::from).to_vec(),
+            ..Default::default()
+        };
+        let names = |c: &Config| c.favorites.iter().map(|p| p.to_string_lossy().into_owned()).collect::<String>();
+        c.move_favorite(0, 2); // a into the gap between b and c
+        assert_eq!(names(&c), "bacd");
+        c.move_favorite(3, 0); // d to the top
+        assert_eq!(names(&c), "dbac");
+        c.move_favorite(1, 4); // b to the end
+        assert_eq!(names(&c), "dacb");
+        c.move_favorite(2, 2); // its own gaps: no change
+        c.move_favorite(2, 3);
+        assert_eq!(names(&c), "dacb");
+        c.move_favorite(9, 0); // out of range: ignored
+        c.move_favorite(0, 9);
+        assert_eq!(names(&c), "dacb");
+    }
+
+    #[test]
+    fn known_tags_are_sorted_and_unique() {
+        let mut c = Config::default();
+        c.remember_tags(&["work".to_string(), "Archive".to_string()]);
+        c.remember_tags(&["WORK".to_string(), "beach".to_string()]);
+        assert_eq!(c.known_tags, ["Archive", "beach", "work"]);
+    }
+
+    #[test]
+    fn columns_move_hide_and_repair() {
+        use ColumnId::*;
+        let mut c = Columns::default();
+        assert_eq!(c.shown(true), [Name, Tags, Size, Modified, Type]);
+        assert_eq!(c.shown(false), [Name, Size, Modified, Type], "Tags only while tags are on");
+        c.move_column(Type, Some(Name));
+        assert_eq!(c.shown(true), [Type, Name, Tags, Size, Modified]);
+        c.move_column(Type, None);
+        assert_eq!(c.shown(true), [Name, Tags, Size, Modified, Type]);
+        c.set_visible(Size, false);
+        c.set_visible(Name, false); // Name can't be hidden
+        assert_eq!(c.shown(true), [Name, Tags, Modified, Type]);
+        c.set_visible(Size, true);
+        assert_eq!(c.shown(true), [Name, Tags, Size, Modified, Type]);
+        // A broken list from a hand-edited file is repaired.
+        let broken: Columns =
+            serde_json::from_str(r#"[{"id":"Size","visible":true},{"id":"Size","visible":false},{"id":"Name","visible":false}]"#).unwrap();
+        assert_eq!(broken.shown(true), [Size, Name, Tags, Modified, Type]);
     }
 
     #[test]

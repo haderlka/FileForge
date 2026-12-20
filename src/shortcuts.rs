@@ -9,7 +9,7 @@
 //!
 //! The file is created with the defaults on first start, can be edited by
 //! hand (changes are picked up while the app runs) or in the app via
-//! "FileForge ▾ → Keyboard shortcuts…". Actions missing from the file keep
+//! Settings → Keyboard Shortcuts. Actions missing from the file keep
 //! their default; an empty list disables an action.
 //!
 //! Copy / cut / paste (Ctrl+C/X/V) and arrow-key navigation are fixed.
@@ -30,6 +30,7 @@ pub enum Action {
     Layout2,
     Layout3,
     Layout4,
+    OpenSettings,
     // File view
     Open,
     Back,
@@ -46,7 +47,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 20] = [
+    pub const ALL: [Action; 21] = [
         Action::NewTab,
         Action::CloseTab,
         Action::NewTerminal,
@@ -55,6 +56,7 @@ impl Action {
         Action::Layout2,
         Action::Layout3,
         Action::Layout4,
+        Action::OpenSettings,
         Action::Open,
         Action::Back,
         Action::Forward,
@@ -80,6 +82,7 @@ impl Action {
             Action::Layout2 => "layout_2",
             Action::Layout3 => "layout_3",
             Action::Layout4 => "layout_4",
+            Action::OpenSettings => "open_settings",
             Action::Open => "open",
             Action::Back => "back",
             Action::Forward => "forward",
@@ -105,6 +108,7 @@ impl Action {
             Action::Layout2 => "Layout: 2 panes",
             Action::Layout3 => "Layout: 3 panes",
             Action::Layout4 => "Layout: 4 panes",
+            Action::OpenSettings => "Open settings",
             Action::Open => "Open selected item",
             Action::Back => "Back",
             Action::Forward => "Forward",
@@ -131,6 +135,7 @@ impl Action {
                 | Action::Layout2
                 | Action::Layout3
                 | Action::Layout4
+                | Action::OpenSettings
         )
     }
 
@@ -144,6 +149,7 @@ impl Action {
             Action::Layout2 => &["Ctrl+Alt+2"],
             Action::Layout3 => &["Ctrl+Alt+3"],
             Action::Layout4 => &["Ctrl+Alt+4"],
+            Action::OpenSettings => &["Ctrl+,"],
             Action::Open => &["Enter"],
             Action::Back => &["Alt+Left"],
             Action::Forward => &["Alt+Right"],
@@ -237,6 +243,7 @@ impl std::fmt::Display for Combo {
         }
         f.write_str(match self.key {
             Key::Backtick => "`",
+            Key::Comma => ",",
             k => k.name(),
         })
     }
@@ -386,16 +393,24 @@ impl Shortcuts {
 /// State for the "Keyboard shortcuts" editor window.
 #[derive(Default)]
 pub struct Editor {
-    pub open: bool,
     /// Action waiting for a key press to bind.
     capturing: Option<Action>,
 }
 
 impl Editor {
-    pub fn show(&mut self, ctx: &egui::Context, sc: &mut Shortcuts) {
-        if !self.open {
-            return;
-        }
+    /// True while a key combination is being recorded (app shortcuts pause).
+    pub fn is_capturing(&self) -> bool {
+        self.capturing.is_some()
+    }
+
+    pub fn cancel_capture(&mut self) {
+        self.capturing = None;
+    }
+
+    /// Settings → Keyboard Shortcuts. `filter` (lowercase) limits the rows to
+    /// actions whose name or keys contain it; empty shows all.
+    pub fn ui(&mut self, ui: &mut egui::Ui, sc: &mut Shortcuts, filter: &str) {
+        let ctx = ui.ctx().clone();
         let mut changed = false;
 
         // Capture the next key press (Escape cancels).
@@ -429,85 +444,76 @@ impl Editor {
             }
         }
 
-        let mut open = self.open;
-        egui::Window::new("Keyboard shortcuts")
-            .open(&mut open)
-            .resizable(true)
-            .default_width(460.0)
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new("Click + and press the keys. Copy/Cut/Paste (Ctrl+C/X/V) and arrow keys are fixed.").weak());
-                if let Some(p) = Shortcuts::file() {
-                    ui.label(egui::RichText::new(format!("Saved in {}", p.display())).small().weak());
-                }
-                for p in &sc.problems {
-                    ui.colored_label(ui.visuals().warn_fg_color, p);
-                }
-                ui.separator();
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    egui::Grid::new("shortcut_grid")
-                        .num_columns(2)
-                        .striped(true)
-                        .spacing([16.0, 4.0])
-                        .show(ui, |ui| {
-                            let mut section = None;
-                            for a in Action::ALL {
-                                if section != Some(a.is_global()) {
-                                    section = Some(a.is_global());
-                                    ui.label(egui::RichText::new(if a.is_global() { "Anywhere" } else { "File view" }).strong());
-                                    ui.end_row();
-                                }
-                                ui.label(a.label());
-                                ui.horizontal(|ui| {
-                                    let mut v = sc.combos(a).to_vec();
-                                    let mut remove = None;
-                                    for (i, c) in v.iter().enumerate() {
-                                        let conflict = !sc.conflicts(a, *c).is_empty();
-                                        let mut text = egui::RichText::new(format!("{c} ✕")).monospace();
-                                        if conflict {
-                                            text = text.color(ui.visuals().warn_fg_color);
-                                        }
-                                        let r = ui.small_button(text).on_hover_text(if conflict {
-                                            let names: Vec<&str> = sc.conflicts(a, *c).iter().map(|o| o.label()).collect();
-                                            format!("Also used by: {}. Click to remove.", names.join(", "))
-                                        } else {
-                                            "Click to remove".to_string()
-                                        });
-                                        if r.clicked() {
-                                            remove = Some(i);
-                                        }
-                                    }
-                                    if let Some(i) = remove {
-                                        v.remove(i);
-                                        sc.set(a, v);
-                                        changed = true;
-                                    }
-                                    if self.capturing == Some(a) {
-                                        ui.label(egui::RichText::new("press keys… (Esc cancels)").italics());
-                                    } else if ui.small_button("+").on_hover_text("Add a key combination").clicked() {
-                                        self.capturing = Some(a);
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                        });
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Reset all to defaults").clicked() {
-                        sc.reset();
-                        changed = true;
-                    }
-                    if ui.button("Open shortcuts file").clicked()
-                        && let Some(p) = Shortcuts::file()
-                    {
-                        crate::fsutil::shell_open(&p, ui.ctx());
-                    }
-                });
-            });
-        self.open = open;
-        if !open {
-            self.capturing = None;
+        for p in &sc.problems {
+            ui.colored_label(ui.visuals().warn_fg_color, p);
         }
+        let shown: Vec<Action> = Action::ALL
+            .into_iter()
+            .filter(|a| {
+                filter.is_empty()
+                    || a.label().to_lowercase().contains(filter)
+                    || sc.combos(*a).iter().any(|c| c.to_string().to_lowercase().contains(filter))
+            })
+            .collect();
+        egui::Grid::new("shortcut_grid")
+            .num_columns(2)
+            .striped(true)
+            .spacing([16.0, 4.0])
+            .min_col_width(200.0)
+            .show(ui, |ui| {
+                let mut section = None;
+                for a in shown {
+                    if section != Some(a.is_global()) {
+                        section = Some(a.is_global());
+                        ui.label(egui::RichText::new(if a.is_global() { "Anywhere" } else { "File view" }).strong());
+                        ui.end_row();
+                    }
+                    ui.label(a.label());
+                    ui.horizontal(|ui| {
+                        let mut v = sc.combos(a).to_vec();
+                        let mut remove = None;
+                        for (i, c) in v.iter().enumerate() {
+                            let conflict = !sc.conflicts(a, *c).is_empty();
+                            let mut text = egui::RichText::new(format!("{c} ✕")).monospace();
+                            if conflict {
+                                text = text.color(ui.visuals().warn_fg_color);
+                            }
+                            let r = ui.small_button(text).on_hover_text(if conflict {
+                                let names: Vec<&str> = sc.conflicts(a, *c).iter().map(|o| o.label()).collect();
+                                format!("Also used by: {}. Click to remove.", names.join(", "))
+                            } else {
+                                "Click to remove".to_string()
+                            });
+                            if r.clicked() {
+                                remove = Some(i);
+                            }
+                        }
+                        if let Some(i) = remove {
+                            v.remove(i);
+                            sc.set(a, v);
+                            changed = true;
+                        }
+                        if self.capturing == Some(a) {
+                            ui.label(egui::RichText::new("press keys… (Esc cancels)").italics());
+                        } else if ui.small_button("+").on_hover_text("Add a key combination").clicked() {
+                            self.capturing = Some(a);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("Reset all to defaults").clicked() {
+                sc.reset();
+                changed = true;
+            }
+            if ui.button("Open shortcuts.json").clicked()
+                && let Some(p) = Shortcuts::file()
+            {
+                crate::fsutil::shell_open(&p, ui.ctx());
+            }
+        });
         if changed {
             sc.save();
         }
@@ -520,7 +526,16 @@ mod tests {
 
     #[test]
     fn parse_and_format() {
-        for s in ["Ctrl+T", "Ctrl+Shift+F", "Alt+Left", "F5", "Backspace", "Ctrl+`", "Ctrl+Alt+1"] {
+        for s in [
+            "Ctrl+T",
+            "Ctrl+Shift+F",
+            "Alt+Left",
+            "F5",
+            "Backspace",
+            "Ctrl+`",
+            "Ctrl+Alt+1",
+            "Ctrl+,",
+        ] {
             let c = Combo::parse(s).unwrap_or_else(|| panic!("{s}"));
             assert_eq!(c.to_string(), s);
         }

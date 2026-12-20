@@ -96,6 +96,13 @@ pub enum AppRequest {
     Visited(PathBuf),
     ToggleFavorite(PathBuf),
     Status(String),
+    /// Ask to delete every `.fileforge.json` in this folder and below
+    /// (the app confirms first).
+    CleanMeta(PathBuf),
+    /// Tags this view saw or added (listed in the sidebar).
+    TagsSeen(Vec<String>),
+    /// New column order/visibility for all file views.
+    SetColumns(crate::config::Columns),
 }
 
 /// Everything a view gets to see of the app while drawing.
@@ -149,6 +156,17 @@ impl ViewCtx<'_> {
     }
     pub fn status(&mut self, s: impl Into<String>) {
         self.out.push(AppRequest::Status(s.into()));
+    }
+    pub fn tags_seen(&mut self, tags: Vec<String>) {
+        if !tags.is_empty() {
+            self.out.push(AppRequest::TagsSeen(tags));
+        }
+    }
+    pub fn set_columns(&mut self, c: crate::config::Columns) {
+        self.out.push(AppRequest::SetColumns(c));
+    }
+    pub fn clean_meta(&mut self, dir: &Path) {
+        self.out.push(AppRequest::CleanMeta(dir.to_path_buf()));
     }
 
     /// Small coloured button to choose this view's link group.
