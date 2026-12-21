@@ -207,6 +207,7 @@
         <ul>
           <li>On the same drive it moves, across drives it copies, like Explorer.</li>
           <li>Hold <kbd>Ctrl</kbd> to copy or <kbd>Shift</kbd> to move. <kbd>Esc</kbd> cancels.</li>
+          <li>If an item with the same name is already there, FileForge asks: <b>replace</b> it (folders are merged), <b>keep both</b> (the new one gets a name like <i>x - Copy.txt</i>) or <b>skip</b> it. With several clashes, <b>Let me decide for each item</b> compares each pair by size and date, and you tick which to keep.</li>
           <li>Copies and moves run in the background, so the window stays responsive.</li>
         </ul>
       </div>
@@ -292,6 +293,7 @@
         <tr><td>Select all</td><td><kbd>Ctrl+A</kbd></td></tr>
         <tr><td>Edit path</td><td><kbd>Ctrl+L</kbd></td></tr>
         <tr><td>New folder</td><td><kbd>Ctrl+Shift+N</kbd></td></tr>
+        <tr><td>Tags of selected items</td><td><kbd>Ctrl+Shift+T</kbd></td></tr>
         <tr><td>Copy to linked view</td><td><kbd>Ctrl+Shift+C</kbd></td></tr>
         <tr><td>Move to linked view</td><td><kbd>Ctrl+Shift+M</kbd></td></tr>
       </table>
@@ -316,7 +318,7 @@
     <h3 id="tags">Tags</h3>
     <p>Turn them on under <b>Settings → Tags</b> (they are off by default). Then:</p>
     <ul>
-      <li>Right-click files or folders → <b>🏷 Tags…</b> to add or remove tags. They show in a Tags column and in the sidebar.</li>
+      <li>Right-click files or folders → <b>Tags…</b> (or press <kbd>Ctrl+Shift+T</kbd>) to add or remove tags. They show in a Tags column and in the sidebar.</li>
       <li>Type <code>#tax</code> in a folder view's filter box to show only items with that tag. Click a tag in the sidebar, or search for <code>#tax</code> in a Search view, to find everything with it in the current folder and its subfolders.</li>
       <li>Tags are saved in an additional hidden file, <code>.fileforge.json</code>, in each folder that has tagged items. That's why copies, backups and zips keep them, also on other PCs. Renames, copies, moves and deletes in FileForge keep the file up to date.</li>
       <li>Right-click a tag in the sidebar to <b>rename</b> it on every item in a folder and its subfolders, or to <b>refresh</b> the sidebar list from the tags actually used there. Both start in your user folder.</li>

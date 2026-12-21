@@ -42,12 +42,13 @@ pub enum Action {
     SelectAll,
     EditPath,
     NewFolder,
+    EditTags,
     CopyToLinked,
     MoveToLinked,
 }
 
 impl Action {
-    pub const ALL: [Action; 21] = [
+    pub const ALL: [Action; 22] = [
         Action::NewTab,
         Action::CloseTab,
         Action::NewTerminal,
@@ -67,6 +68,7 @@ impl Action {
         Action::SelectAll,
         Action::EditPath,
         Action::NewFolder,
+        Action::EditTags,
         Action::CopyToLinked,
         Action::MoveToLinked,
     ];
@@ -93,6 +95,7 @@ impl Action {
             Action::SelectAll => "select_all",
             Action::EditPath => "edit_path",
             Action::NewFolder => "new_folder",
+            Action::EditTags => "edit_tags",
             Action::CopyToLinked => "copy_to_linked_view",
             Action::MoveToLinked => "move_to_linked_view",
         }
@@ -119,6 +122,7 @@ impl Action {
             Action::SelectAll => "Select all",
             Action::EditPath => "Edit path",
             Action::NewFolder => "New folder",
+            Action::EditTags => "Tags of selected items",
             Action::CopyToLinked => "Copy to linked folder view",
             Action::MoveToLinked => "Move to linked folder view",
         }
@@ -160,6 +164,7 @@ impl Action {
             Action::SelectAll => &["Ctrl+A"],
             Action::EditPath => &["Ctrl+L"],
             Action::NewFolder => &["Ctrl+Shift+N"],
+            Action::EditTags => &["Ctrl+Shift+T"],
             Action::CopyToLinked => &["Ctrl+Shift+C"],
             Action::MoveToLinked => &["Ctrl+Shift+M"],
         }

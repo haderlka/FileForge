@@ -98,6 +98,68 @@ pub struct FilesView {
     meta_error: Option<String>,
     /// Tags seen in this folder or just added, for the sidebar (flushed in `ui`).
     pending_tags: Vec<String>,
+    /// A copy/move waiting for "Replace / Keep both / Skip".
+    conflict: Option<PendingTransfer>,
+}
+
+/// A copy or move whose destination already has items with the same names.
+struct PendingTransfer {
+    paths: Vec<PathBuf>,
+    target: PathBuf,
+    cut: bool,
+    /// The clashing names.
+    names: Vec<String>,
+    /// Pasted after Cut: empty the clipboard once it runs.
+    clear_clip: bool,
+    /// "Decide for each item": one row per clashing name.
+    per_item: Option<Vec<ClashRow>>,
+}
+
+/// One clash in the per-item choice, like Explorer's: keep the new item, the
+/// one already there, or both.
+struct ClashRow {
+    name: String,
+    /// Size and date of the new item and of the one already there.
+    new_info: String,
+    old_info: String,
+    /// Which of the two is newer: Some(true) = the new one.
+    new_is_newer: Option<bool>,
+    keep_new: bool,
+    keep_old: bool,
+}
+
+impl ClashRow {
+    fn new(src: &Path, existing: &Path) -> Self {
+        let info = |p: &Path| {
+            let md = std::fs::metadata(p).ok();
+            let modified = md.as_ref().and_then(|m| m.modified().ok());
+            let size = match &md {
+                Some(m) if m.is_dir() => "Folder".to_string(),
+                Some(m) => fsutil::format_size(m.len()),
+                None => "?".to_string(),
+            };
+            (format!("{size} · {}", fsutil::format_time(modified)), modified)
+        };
+        let ((new_info, a), (old_info, b)) = (info(src), info(existing));
+        ClashRow {
+            name: existing.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            new_info,
+            old_info,
+            new_is_newer: a.zip(b).filter(|(a, b)| a != b).map(|(a, b)| a > b),
+            keep_new: true,
+            keep_old: false,
+        }
+    }
+
+    /// Both = keep both, only the new one = replace, only the old one (or
+    /// neither) = skip.
+    fn choice(&self) -> fsutil::Conflict {
+        match (self.keep_new, self.keep_old) {
+            (true, true) => fsutil::Conflict::KeepBoth,
+            (true, false) => fsutil::Conflict::Replace,
+            _ => fsutil::Conflict::Skip,
+        }
+    }
 }
 
 impl FilesView {
@@ -137,6 +199,7 @@ impl FilesView {
             meta: FolderMeta::default(),
             dir_tags: HashMap::new(),
             tag_edit: None,
+            conflict: None,
             meta_error: None,
             pending_tags: Vec::new(),
         };
@@ -672,11 +735,7 @@ impl FilesView {
             }
         }
         let Some(clip) = clip else { return };
-        if clip.cut {
-            *fsutil::clipboard().lock().unwrap() = None;
-        }
-        let done = self.start_status_job();
-        fsutil::paste_into(clip.paths, self.path.clone(), clip.cut, self.tags_on, done);
+        self.start_transfer(clip.paths, self.path.clone(), clip.cut, clip.cut);
     }
 
     /// Copy or move the selection into the linked folder view's folder.
@@ -757,8 +816,199 @@ impl FilesView {
 
     /// Background copy/move with a status message when done.
     fn transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool) {
+        self.start_transfer(paths, target, cut, false);
+    }
+
+    /// Runs the copy/move at once, or first asks what to do with items whose
+    /// names are already in `target` (like Explorer).
+    fn start_transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool, clear_clip: bool) {
+        let p = PendingTransfer {
+            names: fsutil::conflicts(&paths, &target),
+            paths,
+            target,
+            cut,
+            clear_clip,
+            per_item: None,
+        };
+        if p.names.is_empty() {
+            self.run_transfer(p, Default::default());
+        } else {
+            self.conflict = Some(p);
+        }
+    }
+
+    fn run_transfer(&mut self, p: PendingTransfer, choices: HashMap<String, fsutil::Conflict>) {
+        if p.clear_clip {
+            *fsutil::clipboard().lock().unwrap() = None;
+        }
         let done = self.start_status_job();
-        fsutil::paste_into(paths, target, cut, self.tags_on, done);
+        fsutil::paste_into(p.paths, p.target, p.cut, self.tags_on, choices, done);
+    }
+
+    /// "Replace or keep both?" for a pending copy/move.
+    fn conflict_dialog(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.conflict else { return };
+        // Some(choices) = run, Some(None) = cancel.
+        let mut result: Option<Option<HashMap<String, fsutil::Conflict>>> = None;
+        let mut back = false;
+        let all = |names: &[String], c| names.iter().map(|n| (n.clone(), c)).collect::<HashMap<_, _>>();
+        let verb = if p.cut { "Move" } else { "Copy" };
+        let folder_name = |d: &Path| {
+            d.file_name()
+                .map_or_else(|| d.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
+        };
+        let to = folder_name(&p.target);
+        let n = p.names.len();
+        let resp = egui::Modal::new(egui::Id::unique("ff_conflict")).show(ctx, |ui| {
+            let full_width = |ui: &egui::Ui| egui::vec2(ui.available_width(), 0.0);
+            match &mut p.per_item {
+                None => {
+                    ui.set_width(440.0);
+                    ui.heading(match n {
+                        1 => "An item with this name already exists".to_string(),
+                        n => format!("{n} items with these names already exist"),
+                    });
+                    ui.add_space(4.0);
+                    ui.label(format!("“{to}” already contains:"));
+                    const SHOWN: usize = 8;
+                    for name in p.names.iter().take(SHOWN) {
+                        ui.label(RichText::new(format!("   {name}")).monospace());
+                    }
+                    if n > SHOWN {
+                        ui.label(RichText::new(format!("   … and {} more", n - SHOWN)).weak());
+                    }
+                    ui.add_space(8.0);
+                    let any_dir = p.names.iter().any(|name| p.target.join(name).is_dir());
+                    let replace = egui::Button::new(if n == 1 { "Replace the item" } else { "Replace the items" }).min_size(full_width(ui));
+                    if ui
+                        .add(replace)
+                        .on_hover_text(if any_dir {
+                            "Files are overwritten. Folders are merged: files inside them with the same name are overwritten."
+                        } else {
+                            "The files in the destination are overwritten."
+                        })
+                        .clicked()
+                    {
+                        result = Some(Some(all(&p.names, fsutil::Conflict::Replace)));
+                    }
+                    if ui
+                        .add(egui::Button::new(format!("{verb}, keep both")).min_size(full_width(ui)))
+                        .on_hover_text("Gives the new items a free name, like “Report - Copy.docx”")
+                        .clicked()
+                    {
+                        result = Some(Some(all(&p.names, fsutil::Conflict::KeepBoth)));
+                    }
+                    if ui
+                        .add(egui::Button::new(if n == 1 { "Skip it" } else { "Skip these" }).min_size(full_width(ui)))
+                        .on_hover_text("Only the other items are copied or moved")
+                        .clicked()
+                    {
+                        result = Some(Some(all(&p.names, fsutil::Conflict::Skip)));
+                    }
+                    if ui
+                        .add(egui::Button::new("Let me decide for each item…").min_size(full_width(ui)))
+                        .on_hover_text("Compare each pair by size and date, and choose which to keep")
+                        .clicked()
+                    {
+                        let rows = p
+                            .names
+                            .iter()
+                            .filter_map(|name| {
+                                let src = p
+                                    .paths
+                                    .iter()
+                                    .find(|s| s.file_name().is_some_and(|f| f.to_string_lossy() == *name))?;
+                                Some(ClashRow::new(src, &p.target.join(name)))
+                            })
+                            .collect();
+                        p.per_item = Some(rows);
+                    }
+                    ui.add_space(4.0);
+                    if ui.button("Cancel").clicked() {
+                        result = Some(None);
+                    }
+                }
+                Some(rows) => {
+                    ui.set_width(620.0);
+                    ui.heading(format!("Which items do you want to keep? ({n})"));
+                    ui.label(
+                        RichText::new(
+                            "Tick both to keep both (the new one gets a name like “x - Copy.txt”). \
+                             Only the new one replaces the old one; only the old one skips it. \
+                             Folders that are replaced are merged.",
+                        )
+                        .weak(),
+                    );
+                    ui.add_space(6.0);
+                    let from = p.paths.first().and_then(|s| s.parent()).map(folder_name).unwrap_or_default();
+                    let col = (ui.available_width() - 16.0) / 2.0;
+                    // Header: tick or untick a whole side.
+                    ui.horizontal(|ui| {
+                        for (new_side, label) in [(true, format!("From “{from}”")), (false, format!("Already in “{to}”"))] {
+                            let mut on = rows.iter().all(|r| if new_side { r.keep_new } else { r.keep_old });
+                            ui.allocate_ui(egui::vec2(col, 20.0), |ui| {
+                                if ui.checkbox(&mut on, RichText::new(label).strong()).changed() {
+                                    for r in rows.iter_mut() {
+                                        *(if new_side { &mut r.keep_new } else { &mut r.keep_old }) = on;
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(360.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for r in rows.iter_mut() {
+                                ui.label(RichText::new(&r.name).strong());
+                                ui.horizontal(|ui| {
+                                    let sides = [(true, r.new_info.clone()), (false, r.old_info.clone())];
+                                    for (new_side, info) in sides {
+                                        let newer = r.new_is_newer == Some(new_side);
+                                        let text = if newer { format!("{info}  (newer)") } else { info };
+                                        let v = if new_side { &mut r.keep_new } else { &mut r.keep_old };
+                                        ui.allocate_ui(egui::vec2(col, 20.0), |ui| ui.checkbox(v, text));
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+                    ui.separator();
+                    let count = |c| rows.iter().filter(|r| r.choice() == c).count();
+                    let (rep, both, skip) = (
+                        count(fsutil::Conflict::Replace),
+                        count(fsutil::Conflict::KeepBoth),
+                        count(fsutil::Conflict::Skip),
+                    );
+                    ui.label(RichText::new(format!("{rep} replaced · {both} kept both · {skip} skipped")).weak());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Continue").clicked() {
+                            result = Some(Some(rows.iter().map(|r| (r.name.clone(), r.choice())).collect()));
+                        }
+                        if ui.button("Back").clicked() {
+                            back = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            result = Some(None);
+                        }
+                    });
+                }
+            }
+        });
+        if back {
+            p.per_item = None;
+        }
+        if resp.should_close() && result.is_none() {
+            result = Some(None);
+        }
+        if let Some(r) = result
+            && let Some(p) = self.conflict.take()
+            && let Some(choices) = r
+        {
+            self.run_transfer(p, choices);
+        }
     }
 
     fn delete_selection(&mut self) {
@@ -852,6 +1102,7 @@ impl FilesView {
                             }
                             Action::EditPath => self.address_edit = Some(self.path.to_string_lossy().into_owned()),
                             Action::NewFolder => self.new_folder(),
+                            Action::EditTags if self.tags_on && self.tag_edit.is_none() => self.open_tag_editor(),
                             Action::CopyToLinked => self.transfer_to_linked(false),
                             Action::MoveToLinked => self.transfer_to_linked(true),
                             _ => {}
@@ -1513,7 +1764,7 @@ fn item_menu(
         )));
     }
     if tags_on {
-        items.push(Some((s("🏷 Tags…"), String::new(), CtxAction::Tags)));
+        items.push(Some((s("Tags…"), sc.hint(Action::EditTags), CtxAction::Tags)));
     }
     items.extend([
         Some((s("Copy path"), String::new(), CtxAction::CopyPath)),
@@ -1620,7 +1871,7 @@ impl View for FilesView {
             }
             if cx.config.settings.tags_enabled {
                 ui.separator();
-                if ui.button("🏷 Tags of this folder…").clicked() {
+                if ui.button("Tags of this folder…").clicked() {
                     bg_action = Some(6);
                     ui.close();
                 }
@@ -1675,10 +1926,17 @@ impl View for FilesView {
 
         self.drop_zone(ui, view_rect);
         self.tag_dialog(&ui.ctx().clone());
+        self.conflict_dialog(&ui.ctx().clone());
 
         // Keyboard only when this view is active and nobody else has focus.
         let nobody_focused = ui.memory(|m| m.focused().is_none());
-        if cx.is_active && nobody_focused && self.rename.is_none() && self.address_edit.is_none() && self.tag_edit.is_none() {
+        if cx.is_active
+            && nobody_focused
+            && self.rename.is_none()
+            && self.address_edit.is_none()
+            && self.tag_edit.is_none()
+            && self.conflict.is_none()
+        {
             self.handle_keys(ui, page, cx.shortcuts);
         }
 
@@ -1927,6 +2185,26 @@ fn tag_label(ui: &mut egui::Ui, tag: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clash_row_ticks_map_to_choices() {
+        let dir = std::env::temp_dir().join(format!("ff_clashrow_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "12345").unwrap();
+        std::fs::write(&b, "1").unwrap();
+        let mut r = ClashRow::new(&a, &b);
+        assert_eq!(r.name, "b.txt");
+        assert!(r.new_info.starts_with("5 B"), "{}", r.new_info);
+        assert_eq!(r.choice(), fsutil::Conflict::Replace, "default: the new one replaces the old one");
+        r.keep_old = true;
+        assert_eq!(r.choice(), fsutil::Conflict::KeepBoth);
+        r.keep_new = false;
+        assert_eq!(r.choice(), fsutil::Conflict::Skip);
+        r.keep_old = false;
+        assert_eq!(r.choice(), fsutil::Conflict::Skip);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use crate::config::Config;
 
     /// Drives the real view headlessly: select a file, open the tag dialog,

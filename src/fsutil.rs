@@ -384,58 +384,133 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What to do when an item with the same name is already in the destination.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Conflict {
+    /// Overwrite files; folders are merged (files inside are overwritten).
+    Replace,
+    /// Copy or move under a free name ("x - Copy.txt").
+    KeepBoth,
+    /// Leave those items where they are.
+    Skip,
+}
+
+/// The names in `paths` that already exist in `dest_dir` and would need a
+/// [`Conflict`] decision. Copies into their own folder always get a new
+/// name, and moves into their own folder do nothing, so those don't count.
+pub fn conflicts(paths: &[PathBuf], dest_dir: &Path) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|src| !src.parent().is_some_and(|p| same_path(p, dest_dir)))
+        .filter_map(|src| src.file_name())
+        .filter(|name| dest_dir.join(name).exists())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// Copies or moves `paths` into `dest_dir` on a background thread.
 /// `done` is called with a status message when finished. With `tags`, the
-/// tags of copied/moved files go along (see `meta`).
-pub fn paste_into(paths: Vec<PathBuf>, dest_dir: PathBuf, cut: bool, tags: bool, done: impl FnOnce(String) + Send + 'static) {
+/// tags of copied/moved files go along (see `meta`). Name clashes are
+/// handled as `choices` says for each name (see [`conflicts`]); a clash
+/// without a choice keeps both.
+pub fn paste_into(
+    paths: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    cut: bool,
+    tags: bool,
+    choices: std::collections::HashMap<String, Conflict>,
+    done: impl FnOnce(String) + Send + 'static,
+) {
     std::thread::spawn(move || {
-        let mut ok = 0;
-        let mut errors = Vec::new();
-        for src in &paths {
-            let Some(name) = src.file_name() else { continue };
-            let name = name.to_string_lossy();
-            if cut && src.parent().is_some_and(|p| same_path(p, &dest_dir)) {
-                continue; // moving into the same folder is a no-op
-            }
-            if src.is_dir() && dest_dir.starts_with(src) {
-                errors.push(format!("{name}: cannot paste a folder into itself"));
-                continue;
-            }
-            let target = unique_target(&dest_dir, &name);
-            let is_file = !src.is_dir();
-            let res = if cut {
-                fs::rename(src, &target).or_else(|_| {
-                    copy_recursive(src, &target)?;
-                    if src.is_dir() {
-                        fs::remove_dir_all(src)
-                    } else {
-                        fs::remove_file(src)
-                    }
-                })
-            } else {
-                copy_recursive(src, &target)
-            };
-            match res {
-                Ok(()) => {
-                    ok += 1;
-                    if tags
-                        && is_file
-                        && let Err(e) = crate::meta::transfer_entry(src, &target, cut)
-                    {
-                        errors.push(format!("{name}: tags not carried over: {e}"));
-                    }
-                }
-                Err(e) => errors.push(format!("{name}: {e}")),
-            }
-        }
-        let verb = if cut { "Moved" } else { "Copied" };
-        let msg = if errors.is_empty() {
-            format!("{verb} {ok} item(s)")
-        } else {
-            format!("{verb} {ok} item(s), {} failed: {}", errors.len(), errors.join("; "))
-        };
+        let (msg, _) = transfer_now(&paths, &dest_dir, cut, tags, &choices);
         done(msg);
     });
+}
+
+/// The work of [`paste_into`], on the calling thread. Returns the status
+/// message and the number of items done.
+fn transfer_now(
+    paths: &[PathBuf],
+    dest_dir: &Path,
+    cut: bool,
+    tags: bool,
+    choices: &std::collections::HashMap<String, Conflict>,
+) -> (String, usize) {
+    let mut ok = 0;
+    let mut skipped = 0;
+    let mut errors = Vec::new();
+    for src in paths {
+        let Some(name) = src.file_name() else { continue };
+        let name = name.to_string_lossy();
+        if cut && src.parent().is_some_and(|p| same_path(p, dest_dir)) {
+            continue; // moving into the same folder is a no-op
+        }
+        if src.is_dir() && dest_dir.starts_with(src) {
+            errors.push(format!("{name}: cannot paste a folder into itself"));
+            continue;
+        }
+        let is_file = !src.is_dir();
+        let same_folder = src.parent().is_some_and(|p| same_path(p, dest_dir));
+        let existing = dest_dir.join(&*name);
+        let target = if same_folder || !existing.exists() {
+            unique_target(dest_dir, &name)
+        } else {
+            match choices.get(&*name).copied().unwrap_or(Conflict::KeepBoth) {
+                Conflict::Skip => {
+                    skipped += 1;
+                    continue;
+                }
+                Conflict::KeepBoth => unique_target(dest_dir, &name),
+                Conflict::Replace => {
+                    if existing.is_dir() == is_file {
+                        let kind = if is_file { "folder" } else { "file" };
+                        errors.push(format!("{name}: a {kind} with this name is already there"));
+                        continue;
+                    }
+                    if tags
+                        && is_file
+                        && let Err(e) = crate::meta::remove_entries(dest_dir, &[name.to_string()])
+                    {
+                        errors.push(format!("{name}: tags of the replaced file not removed: {e}"));
+                    }
+                    existing
+                }
+            }
+        };
+        let res = if cut {
+            fs::rename(src, &target).or_else(|_| {
+                copy_recursive(src, &target)?;
+                if src.is_dir() {
+                    fs::remove_dir_all(src)
+                } else {
+                    fs::remove_file(src)
+                }
+            })
+        } else {
+            copy_recursive(src, &target)
+        };
+        match res {
+            Ok(()) => {
+                ok += 1;
+                if tags
+                    && is_file
+                    && let Err(e) = crate::meta::transfer_entry(src, &target, cut)
+                {
+                    errors.push(format!("{name}: tags not carried over: {e}"));
+                }
+            }
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    let verb = if cut { "Moved" } else { "Copied" };
+    let mut msg = format!("{verb} {ok} item(s)");
+    if skipped > 0 {
+        msg += &format!(", skipped {skipped}");
+    }
+    if !errors.is_empty() {
+        msg += &format!(", {} failed: {}", errors.len(), errors.join("; "));
+    }
+    (msg, ok)
 }
 
 /// Moves `paths` to the Recycle Bin. With `tags`, the tag entries of deleted
@@ -575,6 +650,47 @@ pub fn set_title_bar_dark(window: &impl raw_window_handle::HasWindowHandle, dark
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_clashes_replace_keep_both_or_skip() {
+        let root = std::env::temp_dir().join(format!("ff_conflict_{}", std::process::id()));
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(dst.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(src.join("b.txt"), "b").unwrap();
+        fs::write(src.join("sub").join("in.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        fs::write(dst.join("sub").join("other.txt"), "keep").unwrap();
+        let paths = vec![src.join("a.txt"), src.join("b.txt"), src.join("sub")];
+        assert_eq!(conflicts(&paths, &dst), ["a.txt", "sub"]);
+        // Copies into their own folder never count as a clash.
+        assert!(conflicts(&paths, &src).is_empty());
+
+        let all = |c| conflicts(&paths, &dst).into_iter().map(|n| (n, c)).collect();
+        let (_, n) = transfer_now(&paths, &dst, false, false, &all(Conflict::Skip));
+        assert_eq!(n, 1);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+
+        transfer_now(&paths[..1], &dst, false, false, &all(Conflict::KeepBoth));
+        assert_eq!(fs::read_to_string(dst.join("a - Copy.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+
+        // A different choice per name.
+        let mixed = [("a.txt".to_string(), Conflict::KeepBoth), ("sub".to_string(), Conflict::Skip)].into();
+        transfer_now(&paths, &dst, false, false, &mixed);
+        assert!(dst.join("a - Copy (2).txt").exists());
+        assert!(!dst.join("sub").join("in.txt").exists());
+
+        // Replace overwrites files and merges folders.
+        let (_, n) = transfer_now(&paths, &dst, true, false, &all(Conflict::Replace));
+        assert_eq!(n, 3);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dst.join("sub").join("in.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dst.join("sub").join("other.txt")).unwrap(), "keep");
+        assert!(!src.join("a.txt").exists() && !src.join("sub").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn posix_roundtrip() {
