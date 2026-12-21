@@ -3,12 +3,16 @@
 mod app;
 mod config;
 mod fsutil;
+mod jobs;
 mod meta;
 mod new_types_editor;
 mod plugin;
 mod settings_page;
+mod shell;
 mod shortcuts;
+mod undo;
 mod views;
+mod zipfs;
 
 use eframe::egui;
 

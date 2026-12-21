@@ -40,7 +40,8 @@ impl FileDrag {
     /// Explorer's rule: move within the same drive, copy across drives;
     /// holding Ctrl forces copy, Shift forces move. Returns true for move.
     pub fn is_move(&self, dest: &Path, m: egui::Modifiers) -> bool {
-        if m.ctrl {
+        // Items in a zip file can only be copied out (extracted).
+        if m.ctrl || crate::zipfs::is_zip_file(&self.src_dir) || crate::zipfs::is_inside(&self.src_dir) {
             return false;
         }
         if m.shift {

@@ -167,20 +167,35 @@ fn is_markdown(p: &Path) -> bool {
 }
 
 fn load(p: &Path, ctx: &egui::Context) -> Loaded {
-    let md = match std::fs::metadata(p) {
-        Ok(m) => m,
-        Err(e) => return Loaded::Error(e.to_string()),
-    };
-    if md.is_dir() {
+    // Zip files show what they hold; files inside one are extracted to a
+    // temporary folder first (up to a size that makes sense for a preview).
+    let in_zip = crate::zipfs::is_inside(p);
+    if in_zip && !crate::zipfs::is_folder(p) {
+        const MAX_EXTRACT: u64 = 256 * 1024 * 1024;
+        return match crate::zipfs::total_size(p) {
+            Ok((size, _)) if size > MAX_EXTRACT => {
+                Loaded::Error(format!("{} inside a zip file: too big to preview", fsutil::format_size(size)))
+            }
+            _ => match crate::zipfs::extract_to_temp(p) {
+                Ok(tmp) => load(&tmp, ctx),
+                Err(e) => Loaded::Error(e.to_string()),
+            },
+        };
+    }
+    if in_zip || crate::zipfs::is_zip_file(p) || p.is_dir() {
         return match fsutil::list_dir(p) {
             Ok(es) => Loaded::Dir {
                 dirs: es.iter().filter(|e| e.is_dir).count(),
                 files: es.iter().filter(|e| !e.is_dir).count(),
                 size: es.iter().map(|e| e.size).sum(),
             },
-            Err(e) => Loaded::Error(e.to_string()),
+            Err(e) => Loaded::Error(fsutil::describe_error(&e)),
         };
     }
+    let md = match std::fs::metadata(p) {
+        Ok(m) => m,
+        Err(e) => return Loaded::Error(fsutil::describe_error(&e)),
+    };
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "pdf" {
         return match super::pdf::PdfDoc::open(p, ctx) {

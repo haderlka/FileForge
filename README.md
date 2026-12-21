@@ -53,6 +53,8 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 | Terminal | ConPTY via `portable-pty` + `alacritty_terminal` VT emulator, drawn by egui | Real shells (PowerShell, cmd, Git Bash, WSL) like VS Code |
 | File watching | `notify` (ReadDirectoryChangesW) | Outside changes appear instantly |
 | Search | `ignore` parallel walker | Uses all cores |
+| Zip files | [`zip`](https://github.com/zip-rs/zip2) (reading only, Deflate/Deflate64) | The standard Rust zip reader; extraction checks every entry name |
+| Shell | Windows shell APIs via the `windows` crate | Explorer's right-click menu (`IContextMenu`), admin retries (`IFileOperation`), `CopyFileExW` with progress, drives and network shares |
 
 ## Features
 
@@ -64,6 +66,12 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
   * file view ↔ terminal: `cd` in Git Bash/PowerShell/cmd moves the file view, navigating the file view `cd`s the shell (shells report their folder with the standard OSC 7 escape, injected via a prompt hook; your own prompt/profile is kept)
   * file view → preview: preview shows the selected file
   * search → file view: selecting a hit reveals it in the linked file view
+* **Undo** (Ctrl+Z in a file view, or **Undo …** in the folder's right-click menu): undoes copies, moves, renames, new files and folders, and deletes, one step at a time, across all views. Nothing is deleted for good along the way: deleted items come back from the Recycle Bin, undone copies and new items go to it, and files that a copy **replaced** were moved to the Recycle Bin first, so undo restores them too. Operations done with administrator rights (see below) are left to Explorer's own undo.
+* **Progress window** for copies, moves, deletes and undo that take longer than half a second: bytes and files done, speed, time left, the current file, **Pause** and **Cancel** (stops after the current file; what is done so far can be undone). Copies use Windows' `CopyFileExW`, so attributes and dates are kept like in Explorer. A job that ends with problems stays in the window with its errors and, where it helps, **Retry with administrator rights** (hands the failed items to Windows' own copy engine, which asks for permission like Explorer) or, on network drives, which have no Recycle Bin, **Delete permanently…** (needs a second click).
+* **Explorer's right-click menu**: **Show more options** at the bottom of the right-click menu, or **Shift+right-click**, opens the real Windows menu for the selected items or the folder background, with *Open with*, *Send to*, *Properties* and whatever other programs added (7-Zip, Git, antivirus, …). Shift adds the extended entries like Explorer. *Rename* and *Delete* chosen there are done by FileForge, so they work in place and can be undone.
+* **Zip files open like folders** (double-click or Enter; read-only, Deflate, Deflate64 and stored entries): browse them with the usual columns, preview and open files inside (they are extracted to `%TEMP%\FileForge\zip\` first), and copy, drag or **Extract here** to get items out; extracting can be undone. Renaming, deleting or adding inside a zip is refused with a hint. Entry names that are absolute or contain `..` are skipped, so an archive can't write outside the destination.
+* **Network shares and long paths**: `\\server\share` paths work everywhere, `\\server` lists a computer's shared folders, and the parent of a share is its computer. Mapped network drives show in the sidebar with their share name, even while offline. Listing, watching and checking folders happen off the UI thread, so a slow or dead network drive never freezes the window. Paths longer than 260 characters work for listing, copying and moving (the exe is `longPathAware`; for other programs and the shell menu, turn on *Enable Win32 long paths* in Windows).
+* **Permissions and errors in plain words**: a folder that can't be opened says why (no permission, network path not found, wrong network password, path too long, …) with **Try again**, **Parent folder** and **Open in Explorer** (which can ask for permission or a network sign-in). Failed operations name the reason the same way.
 * **Favorites** (☆ in a file view; drag them in the sidebar to reorder), **Recent** and **Frequent** (frecency) folders in the sidebar.
 * **Robust to outside changes**: every visible folder is watched; reloads are debounced and keep the selection. If the current folder is deleted/renamed, the view walks up to the nearest existing parent instead of breaking.
 * **No folder pollution**: all state lives in `%APPDATA%\FileForge\config\` (written atomically, only when something changed). The one exception is tags, and only once you turn them on (see below).
@@ -71,7 +79,7 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 * **Drag and drop** between file views and onto folders: within the same drive it moves, across drives it copies (like Explorer). Hold Ctrl to copy or Shift to move; Esc cancels. A label next to the pointer says what will happen. If the destination already has items with the same names (when pasting, dropping or copying to the linked view), FileForge asks whether to **replace** them (folders are merged), **keep both** (the new ones get a name like “x - Copy.txt”) or **skip** them, or lets you **decide for each item**: compare both by size and date and tick which to keep (both = keep both).
 * **New ▸** in the right-click menu: folder plus file types (by default text, Markdown, JSON, YAML, CSV, XML, HTML, CSS, JavaScript, Python, PowerShell, batch). The new item gets a free name and opens for renaming. Add, change, reorder or remove file types in **Settings → New File Types**: each one starts with its own text or is a copy of a template file you choose (e.g. an empty Word document). They are stored with the other settings in `state.json` (`new_file_types`).
 * **Columns** like Explorer's details view: drag a column header to move it, right-click any header to show or hide columns (Name always stays). Click a header to sort. The arrangement is shared by all file views.
-* File ops: open, rename, new folder, delete to Recycle Bin, copy/cut/paste (runs in background), copy path, show in Explorer, type-ahead, natural sort, back/forward history.
+* File ops: open, rename, new folder, delete to Recycle Bin, copy/cut/paste (runs in background), copy path, show in Explorer, type-ahead, natural sort, back/forward history. All of them can be undone with Ctrl+Z.
 
 ## Settings & keyboard shortcuts
 
@@ -88,6 +96,7 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 | New search | Ctrl+Shift+F | | Refresh | F5 |
 | Layout 1–4 panes | Ctrl+Alt+1…4 | | Rename | F2 |
 | Open settings | Ctrl+, | | Delete (Recycle Bin) | Delete |
+| | | | Undo last file operation | Ctrl+Z |
 | | | | Select all | Ctrl+A |
 | | | | Edit path | Ctrl+L |
 | | | | New folder | Ctrl+Shift+N |
@@ -140,7 +149,11 @@ src/
   shortcuts.rs   configurable key bindings + their settings section
   new_types_editor.rs  settings section for the New ▸ file types
   meta.rs        per-folder .fileforge.json (tags), kept in step with file operations
-  fsutil.rs      listing, formatting, path conversion, background copy/move/trash
+  fsutil.rs      listing, formatting, paths (network, long), background copy/move/trash
+  jobs.rs        progress of long file operations + the progress window
+  undo.rs        the app-wide undo stack (Ctrl+Z)
+  zipfs.rs       browsing and extracting zip files
+  shell.rs       Explorer's right-click menu, admin retries, drives, network shares
   views/
     files.rs     file list
     preview.rs   preview (text, Markdown, pictures with zoom, folders)
@@ -156,7 +169,8 @@ The site at <https://haderlka.github.io/FileForge/> is the plain HTML page in `d
 
 ## Known gaps / next steps
 
-* Copy/paste interop with Explorer uses paths as text (works for "Copy as path"); native `CF_HDROP` file clipboard and drag & drop to/from Explorer are next.
+* Copy/paste interop with Explorer uses paths as text (works for "Copy as path"); native `CF_HDROP` file clipboard and drag & drop to/from Explorer are next. Until then, *Copy* and *Paste* in Explorer's menu (Show more options) exchange files with Explorer.
+* Undo has no redo yet. Zip files are read-only (no adding or deleting inside them), and zips inside zips open in the app Windows has for them.
 * Terminal: no mouse text selection yet (Ctrl+V paste works; Ctrl+C sends interrupt).
 * Real Windows shell icons and thumbnails (currently emoji icons).
 * The persistent whole-disk index described above.

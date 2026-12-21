@@ -35,7 +35,7 @@ pub struct FileForgeApp {
     config: Config,
     next_id: u64,
     status: Option<(String, Instant)>,
-    drives: Arc<Mutex<Vec<PathBuf>>>,
+    drives: Arc<Mutex<Vec<crate::shell::Drive>>>,
     last_saved: String,
     last_save_check: Instant,
     shortcuts: Shortcuts,
@@ -98,6 +98,7 @@ enum CleanState {
 impl FileForgeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config: Config) -> Self {
         setup_style(&cc.egui_ctx);
+        crate::jobs::set_ctx(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, config.settings.theme);
         let mut registry = Registry::default();
         crate::views::register_builtin(&mut registry, None);
@@ -817,7 +818,9 @@ impl FileForgeApp {
                     && t.elapsed() < Duration::from_secs(8)
                 {
                     ui.separator();
-                    ui.label(RichText::new(s).color(Color32::from_rgb(120, 190, 255)));
+                    // Truncated so long messages don't run over the buttons in a narrow window.
+                    ui.add(egui::Label::new(RichText::new(s).color(Color32::from_rgb(120, 190, 255))).truncate())
+                        .on_hover_text(s);
                 }
             });
         });
@@ -1070,10 +1073,22 @@ impl FileForgeApp {
                             }
                         }
                         for d in self.drives.lock().clone() {
-                            let label = d.to_string_lossy().trim_end_matches('\\').to_string();
-                            if ui.add(egui::Button::new(format!("💽 {label}")).frame(false)).clicked() {
-                                nav = Some(d.clone());
+                            let b = egui::Button::new(format!("{} {}", d.icon(), d.title())).frame(false).truncate();
+                            let r = ui.add(b).on_hover_text(match d.kind {
+                                crate::shell::DriveKind::Network => "Network drive",
+                                crate::shell::DriveKind::Removable => "Removable drive",
+                                crate::shell::DriveKind::Optical => "CD/DVD drive",
+                                _ => "Drive",
+                            });
+                            if r.clicked() {
+                                nav = Some(d.root.clone());
                             }
+                            r.context_menu(|ui| {
+                                if ui.button("Open in new tab").clicked() {
+                                    open_tab = Some(d.root.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                     });
             }
@@ -1223,6 +1238,15 @@ impl eframe::App for FileForgeApp {
             // coming (about 1.5 s) so the window is surely shown by the last one.
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = frame.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw()
+            {
+                crate::shell::set_main_window(w.hwnd.get());
+            }
+        }
         self.handle_shortcuts(&ctx);
         self.track_window(&ctx);
 
@@ -1323,6 +1347,7 @@ impl eframe::App for FileForgeApp {
         }
         self.clean_dialog(&ctx);
         self.tag_tool_dialog(&ctx);
+        crate::jobs::window(&ctx);
         if let Some(msg) = fsutil::take_reports().pop() {
             self.status = Some((msg, Instant::now()));
         }

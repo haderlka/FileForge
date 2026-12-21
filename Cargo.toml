@@ -23,10 +23,13 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 trash = "5.4.2"
 egui_commonmark = { version = "0.27", default-features = false }
+# Browsing and extracting .zip files (reading only; Deflate, Deflate64 and stored entries).
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
-# PDF and extra image formats use the renderers built into Windows 10/11 (no extra DLLs).
+# PDF and extra image formats use the renderers built into Windows 10/11 (no extra DLLs);
+# the shell APIs give the Explorer right-click menu, admin retries, drives and network shares.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101", features = ["Data_Pdf", "Foundation", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT"] }
+windows = { version = "0.101", features = ["Data_Pdf", "Foundation", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_NetworkManagement_NetManagement", "Win32_NetworkManagement_WNet", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 winresource = "0.1"

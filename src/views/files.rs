@@ -11,6 +11,7 @@ use crate::fsutil::{self, Entry};
 use crate::meta::{self, FolderMeta};
 use crate::plugin::{FileDrag, LinkEvent, Placement, View, ViewCtx, ViewFactory, ViewInit};
 use crate::shortcuts::{Action, Shortcuts};
+use crate::{undo, zipfs};
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, Key, Modifiers, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
@@ -33,6 +34,10 @@ struct ListResult {
     generation: u64,
     path: PathBuf,
     result: std::io::Result<Vec<Entry>>,
+    /// If the folder can't be shown because it isn't there (any more): the
+    /// nearest folder above it that is. Worked out on the worker thread,
+    /// because checking can block on network paths.
+    fallback: Option<PathBuf>,
     /// Only when tags are enabled: this folder's `.fileforge.json` and the own
     /// tags of each subfolder (stored inside that subfolder).
     tags: Option<TagLoad>,
@@ -67,6 +72,8 @@ pub struct FilesView {
     generation: u64,
     loading: Option<Receiver<ListResult>>,
     error: Option<String>,
+    /// Windows error code of `error` (to offer the right way out).
+    error_code: Option<i32>,
     watcher: Option<notify::RecommendedWatcher>,
     dirty: Arc<AtomicBool>,
     last_reload: Instant,
@@ -100,6 +107,24 @@ pub struct FilesView {
     pending_tags: Vec<String>,
     /// A copy/move waiting for "Replace / Keep both / Skip".
     conflict: Option<PendingTransfer>,
+    /// Inside a zip file or the share list of a network computer: nothing
+    /// here can be renamed, deleted or added.
+    read_only: bool,
+    /// The folder watcher, made on a worker thread (opening a folder on a
+    /// network share can take a while).
+    watch_rx: Option<Receiver<(PathBuf, notify::RecommendedWatcher)>>,
+    /// Explorer's right-click menu, shown once egui's own menu is gone.
+    shell_menu: Option<ShellMenu>,
+}
+
+/// A request to show Explorer's right-click menu.
+struct ShellMenu {
+    /// Empty: the menu of the folder background.
+    items: Vec<PathBuf>,
+    /// Shift was held: include the extended entries ("Copy as path", ...).
+    extended: bool,
+    /// Frames to wait, so egui's own menu is no longer on screen.
+    wait: u8,
 }
 
 /// A copy or move whose destination already has items with the same names.
@@ -179,6 +204,7 @@ impl FilesView {
             generation: 0,
             loading: None,
             error: None,
+            error_code: None,
             watcher: None,
             dirty: Arc::new(AtomicBool::new(false)),
             last_reload: Instant::now(),
@@ -202,14 +228,20 @@ impl FilesView {
             conflict: None,
             meta_error: None,
             pending_tags: Vec::new(),
+            read_only: false,
+            watch_rx: None,
+            shell_menu: None,
         };
-        v.go(fsutil::nearest_existing(&path), true, true);
+        v.go(path, true, true);
         v
     }
 
     /// Navigate. `user` = initiated here (so it's broadcast to linked views).
+    ///
+    /// Nothing here touches the disk: a dead network drive must not freeze
+    /// the window. The listing thread finds out whether the folder is there
+    /// and, if not, moves on to the nearest folder above it.
     fn go(&mut self, path: PathBuf, push_history: bool, user: bool) {
-        let path = if path.is_dir() { path } else { fsutil::nearest_existing(&path) };
         let same = fsutil::same_path(&path, &self.path);
         if !same {
             // Coming back up: pre-select the folder we came from.
@@ -228,7 +260,15 @@ impl FilesView {
             self.hist_pos = self.history.len() - 1;
         }
         self.path = path;
-        self.watch();
+        self.read_only = fsutil::unc_server(&self.path).is_some()
+            || self
+                .path
+                .ancestors()
+                .any(|a| a.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
+                && (zipfs::is_zip_file(&self.path) || zipfs::is_inside(&self.path));
+        if !same {
+            self.watch();
+        }
         self.reload();
         if !same {
             self.pending_visit = Some(self.path.clone());
@@ -242,17 +282,30 @@ impl FilesView {
         let dirty = self.dirty.clone();
         let ctx = self.ctx.clone();
         self.watcher = None; // drop the old one first (releases its handle)
-        let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if res.is_ok() {
-                dirty.store(true, Ordering::Relaxed);
-                ctx.request_repaint_after(Duration::from_millis(60));
+        // Inside a zip, watch the zip file; a network computer's share list isn't watched.
+        let target = match zipfs::split(&self.path) {
+            Some((zip, _)) => zip,
+            None if fsutil::unc_server(&self.path).is_some() => return,
+            None => self.path.clone(),
+        };
+        let (tx, rx) = unbounded();
+        self.watch_rx = Some(rx);
+        let path = self.path.clone();
+        std::thread::spawn(move || {
+            let repaint = ctx.clone();
+            let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if res.is_ok() {
+                    dirty.store(true, Ordering::Relaxed);
+                    ctx.request_repaint_after(Duration::from_millis(60));
+                }
+            });
+            if let Ok(mut w) = w
+                && w.watch(&target, RecursiveMode::NonRecursive).is_ok()
+            {
+                let _ = tx.send((path, w));
+                repaint.request_repaint();
             }
         });
-        if let Ok(mut w) = w
-            && w.watch(&self.path, RecursiveMode::NonRecursive).is_ok()
-        {
-            self.watcher = Some(w);
-        }
     }
 
     fn reload(&mut self) {
@@ -265,14 +318,20 @@ impl FilesView {
         let tags_on = self.tags_on;
         std::thread::spawn(move || {
             let result = fsutil::list_dir(&path);
+            let in_zip = zipfs::is_inside(&path) || zipfs::is_zip_file(&path);
             let tags = match (&result, tags_on) {
-                (Ok(entries), true) => Some(load_tags(&path, entries)),
+                (Ok(entries), true) if !in_zip && fsutil::unc_server(&path).is_none() => Some(load_tags(&path, entries)),
+                _ => None,
+            };
+            let fallback = match &result {
+                Err(_) if !fsutil::is_folder(&path) => Some(fsutil::nearest_existing(&path)),
                 _ => None,
             };
             let _ = tx.send(ListResult {
                 generation,
                 path,
                 result,
+                fallback,
                 tags,
             });
             ctx.request_repaint();
@@ -555,13 +614,13 @@ impl FilesView {
                 }
             }
             Err(e) => {
-                if !res.path.is_dir() {
-                    // Deleted / renamed / unplugged from outside: recover.
-                    let up = fsutil::nearest_existing(&res.path);
-                    self.pending_status = Some(format!("{} no longer exists — moved to {}", res.path.display(), up.display()));
+                if let Some(up) = res.fallback {
+                    // Deleted / renamed / unplugged from outside, or typed wrong: recover.
+                    self.pending_status = Some(format!("{} isn't there — showing {}", res.path.display(), up.display()));
                     self.go(up, true, true);
                 } else {
-                    self.error = Some(e.to_string());
+                    self.error = Some(fsutil::describe_error(&e));
+                    self.error_code = e.raw_os_error();
                     self.entries.clear();
                     self.visible.clear();
                 }
@@ -662,17 +721,37 @@ impl FilesView {
     fn open(&mut self, pos: usize) {
         let Some(e) = self.entry_at(pos) else { return };
         let p = self.path.join(&e.name);
-        if e.is_dir {
+        if e.is_dir || (e.ext == "zip" && !self.read_only) {
+            // Folders, and zip files (shown like folders).
             self.go(p, true, true);
+        } else if zipfs::is_inside(&p) {
+            // Inside a zip: extract to a temporary folder, then open.
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || match zipfs::extract_to_temp(&p) {
+                Ok(tmp) => fsutil::shell_open(&tmp, &ctx),
+                Err(e) => fsutil::report(format!("Could not extract {}: {e}", p.display())),
+            });
         } else {
             fsutil::shell_open(&p, &self.ctx);
         }
     }
 
     fn up(&mut self) {
-        if let Some(parent) = self.path.parent().map(Path::to_path_buf) {
+        if let Some(parent) = fsutil::parent_dir(&self.path) {
             self.go(parent, true, true);
         }
+    }
+
+    /// Refuses changes inside a zip or a server's share list, with a hint.
+    fn refuse_read_only(&mut self) -> bool {
+        if self.read_only {
+            self.pending_status = Some(if fsutil::unc_server(&self.path).is_some() {
+                "This is the list of a computer's shared folders: open a share to work with files".into()
+            } else {
+                "Zip files are read-only here: copy or drag items out to extract them".into()
+            });
+        }
+        self.read_only
     }
 
     fn back(&mut self) {
@@ -702,6 +781,7 @@ impl FilesView {
     }
 
     fn copy_selection(&mut self, cut: bool) {
+        let cut = cut && !self.read_only; // nothing can be moved out of a zip
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
@@ -735,6 +815,9 @@ impl FilesView {
             }
         }
         let Some(clip) = clip else { return };
+        if self.refuse_read_only() {
+            return;
+        }
         self.start_transfer(clip.paths, self.path.clone(), clip.cut, clip.cut);
     }
 
@@ -752,7 +835,7 @@ impl FilesView {
         if paths.is_empty() {
             return;
         }
-        self.transfer(paths, target, cut);
+        self.transfer(paths, target, cut && !self.read_only);
     }
 
     /// The whole view is a drop target for its current folder; folder rows
@@ -767,7 +850,7 @@ impl FilesView {
             return;
         };
         let dest = self.drop_hover.clone().unwrap_or_else(|| self.path.clone());
-        if !drag.accepts(&dest) {
+        if !drag.accepts(&dest) || self.read_only {
             return;
         }
         if self.drop_hover.is_none() {
@@ -807,7 +890,7 @@ impl FilesView {
     /// Files dropped on this view: into `dest` (this folder or a subfolder).
     fn accept_drop(&mut self, drag: &FileDrag, dest: PathBuf) {
         egui::DragAndDrop::clear_payload(&self.ctx); // handled; no other view takes it too
-        if !drag.accepts(&dest) {
+        if !drag.accepts(&dest) || self.refuse_read_only() {
             return;
         }
         let cut = drag.is_move(&dest, self.ctx.input(|i| i.modifiers));
@@ -1013,7 +1096,7 @@ impl FilesView {
 
     fn delete_selection(&mut self) {
         let paths = self.selected_paths();
-        if paths.is_empty() {
+        if paths.is_empty() || self.refuse_read_only() {
             return;
         }
         let done = self.start_status_job();
@@ -1021,27 +1104,71 @@ impl FilesView {
     }
 
     fn new_folder(&mut self) {
+        if self.refuse_read_only() {
+            return;
+        }
         let p = fsutil::unique_new_folder(&self.path);
         match std::fs::create_dir(&p) {
             Ok(()) => {
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                undo::push(undo::Undo::Created { paths: vec![p] });
                 self.select_after_load = Some((name, true));
                 self.reload();
             }
-            Err(e) => self.pending_status = Some(format!("New folder failed: {e}")),
+            Err(e) => self.pending_status = Some(format!("New folder failed: {}", fsutil::describe_error(&e))),
         }
     }
 
     /// New file of the given "New ▸" type, selected and ready to rename.
     fn new_file(&mut self, t: &NewFileType) {
+        if self.refuse_read_only() {
+            return;
+        }
         match fsutil::create_new_file(&self.path, t) {
             Ok(p) => {
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                undo::push(undo::Undo::Created { paths: vec![p] });
                 self.select_after_load = Some((name, true));
                 self.reload();
             }
-            Err(e) => self.pending_status = Some(format!("Create failed: {e}")),
+            Err(e) => self.pending_status = Some(format!("Create failed: {}", fsutil::describe_error(&e))),
         }
+    }
+
+    /// Starts renaming the item at `pos` in place.
+    fn start_rename(&mut self, pos: usize) {
+        if self.refuse_read_only() {
+            return;
+        }
+        if let Some(e) = self.entry_at(pos) {
+            self.rename = Some((e.name.clone(), e.name.clone(), false));
+        }
+    }
+
+    /// "Extract here": everything in the zip file at `zip` into a new folder
+    /// named after it, next to it.
+    fn extract_here(&mut self, zip: &Path) {
+        let entries = match zipfs::list(zip, "") {
+            Ok(e) => e,
+            Err(e) => {
+                self.pending_status = Some(format!("Can't read {}: {e}", zip.display()));
+                return;
+            }
+        };
+        let stem = zip
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Extracted".into());
+        let folder = fsutil::unique_new_name(&self.path, &stem);
+        if let Err(e) = std::fs::create_dir(&folder) {
+            self.pending_status = Some(format!("Can't create {}: {}", folder.display(), fsutil::describe_error(&e)));
+            return;
+        }
+        undo::push(undo::Undo::Created {
+            paths: vec![folder.clone()],
+        });
+        let paths = entries.iter().map(|e| zip.join(&e.name)).collect();
+        self.transfer(paths, folder, false);
     }
 
     fn commit_rename(&mut self) {
@@ -1054,6 +1181,10 @@ impl FilesView {
         let to = self.path.join(&new);
         match std::fs::rename(&from, &to) {
             Ok(()) => {
+                undo::push(undo::Undo::Rename {
+                    from: from.clone(),
+                    to: to.clone(),
+                });
                 if self.tags_on
                     && to.is_file()
                     && let Err(e) = meta::rename_entry(&self.path, &orig, &new)
@@ -1063,7 +1194,7 @@ impl FilesView {
                 self.select_after_load = Some((new, false));
                 self.reload();
             }
-            Err(e) => self.pending_status = Some(format!("Rename failed: {e}")),
+            Err(e) => self.pending_status = Some(format!("Rename failed: {}", fsutil::describe_error(&e))),
         }
     }
 
@@ -1092,17 +1223,20 @@ impl FilesView {
                             Action::Up => self.up(),
                             Action::Refresh => self.reload(),
                             Action::Rename => {
-                                if let Some(e) = cur.and_then(|c| self.entry_at(c)) {
-                                    self.rename = Some((e.name.clone(), e.name.clone(), false));
+                                if let Some(c) = cur {
+                                    self.start_rename(c);
                                 }
                             }
+                            Action::Undo => undo::undo_last(self.tags_on),
                             Action::Delete => self.delete_selection(),
                             Action::SelectAll => {
                                 self.selected = self.visible.iter().map(|&i| self.entries[i].name.clone()).collect();
                             }
                             Action::EditPath => self.address_edit = Some(self.path.to_string_lossy().into_owned()),
                             Action::NewFolder => self.new_folder(),
-                            Action::EditTags if self.tags_on && self.tag_edit.is_none() => self.open_tag_editor(),
+                            Action::EditTags if self.tags_on && self.tag_edit.is_none() && !self.refuse_read_only() => {
+                                self.open_tag_editor()
+                            }
                             Action::CopyToLinked => self.transfer_to_linked(false),
                             Action::MoveToLinked => self.transfer_to_linked(true),
                             _ => {}
@@ -1242,12 +1376,16 @@ impl FilesView {
                 let target = fsutil::expand_input(text);
                 self.address_edit = None;
                 if enter {
-                    if target.is_dir() {
+                    if fsutil::is_folder(&target) {
                         self.go(target, true, true);
                     } else if target.is_file() {
                         fsutil::shell_open(&target, &self.ctx);
                     } else {
-                        self.pending_status = Some(format!("Not found: {}", target.display()));
+                        let why = match std::fs::metadata(&target) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => fsutil::describe_error(&e),
+                            _ => "not found".into(),
+                        };
+                        self.pending_status = Some(format!("{}: {why}", target.display()));
                     }
                 }
             }
@@ -1256,14 +1394,7 @@ impl FilesView {
 
         // Breadcrumbs: as many trailing folders as fit, the rest behind "…".
         // Some empty space is always left over; clicking it edits the path.
-        let comps: Vec<PathBuf> = self
-            .path
-            .ancestors()
-            .map(Path::to_path_buf)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let comps: Vec<PathBuf> = fsutil::ancestors(&self.path);
         let crumb_name = |p: &Path| {
             p.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1355,6 +1486,8 @@ impl FilesView {
         let mut clicked: Option<(usize, Modifiers)> = None;
         let mut double: Option<usize> = None;
         let mut ctx_action: Option<(usize, CtxAction)> = None;
+        let mut shell_click: Option<usize> = None;
+        let read_only = self.read_only;
         let mut sort_click: Option<SortKey> = None;
         let scroll_to = self.scroll_to.take();
         let weak = ui.visuals().weak_text_color();
@@ -1543,12 +1676,22 @@ impl FilesView {
                 if resp.secondary_clicked() && !is_sel {
                     clicked = Some((pos, Modifiers::NONE));
                 }
-                resp.context_menu(|ui| {
-                    if let Some(a) = item_menu(ui, e.is_dir, sc, new_types, linked_name.as_deref(), tags_on) {
-                        ctx_action = Some((pos, a));
-                        ui.close();
-                    }
-                });
+                // Shift+right-click: straight to Explorer's menu with its extended entries.
+                if resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.shift) {
+                    shell_click = Some(pos);
+                } else {
+                    resp.context_menu(|ui| {
+                        let kind = ItemKind {
+                            is_dir: e.is_dir,
+                            is_zip: e.ext == "zip" && !read_only,
+                            read_only,
+                        };
+                        if let Some(a) = item_menu(ui, kind, sc, new_types, linked_name.as_deref(), tags_on) {
+                            ctx_action = Some((pos, a));
+                            ui.close();
+                        }
+                    });
+                }
             });
         });
 
@@ -1609,6 +1752,9 @@ impl FilesView {
         if let Some((pos, a)) = ctx_action {
             self.run_action(pos, a, cx);
         }
+        if shell_click.is_some() {
+            self.request_shell_menu(self.selected_paths(), true);
+        }
         if let Some(pos) = drag_start {
             // Dragging an unselected row drags just that row, like Explorer.
             if let Some(e) = self.entry_at(pos)
@@ -1632,6 +1778,98 @@ impl FilesView {
             self.accept_drop(&drag, dest);
         }
         Some(page_rows.max(1))
+    }
+
+    /// Why the folder can't be shown, with ways out: retry, go up, or let
+    /// Explorer try (it can ask for permission to open protected folders).
+    fn error_panel(&mut self, ui: &mut egui::Ui, err: &str, height: f32) {
+        let mut action = None;
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((height / 3.0).min(120.0));
+                ui.colored_label(ui.visuals().error_fg_color, format!("⚠ This folder can't be shown: {err}"));
+                ui.add_space(4.0);
+                let hint = match self.error_code {
+                    Some(5) => Some(
+                        "Your Windows account has no permission to read it. Explorer can ask for administrator \
+                         permission and give your account access.",
+                    ),
+                    Some(53 | 67 | 64 | 1222) => Some("Check that the computer or NAS is on and connected, then try again."),
+                    Some(86 | 1326 | 1219 | 1272) => {
+                        Some("Open the share once in Explorer to sign in; FileForge then uses that connection.")
+                    }
+                    Some(206 | 111 | 3) => Some(
+                        "Paths over 260 characters need long paths turned on in Windows \
+                         (Group Policy “Enable Win32 long paths”, or LongPathsEnabled in the registry).",
+                    ),
+                    _ => None,
+                };
+                if let Some(h) = hint {
+                    ui.label(RichText::new(h).weak());
+                }
+                ui.add_space(8.0);
+                // Wrapped so the buttons stay visible in a narrow pane.
+                ui.horizontal_wrapped(|ui| {
+                    // Centre the buttons.
+                    ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
+                    if ui.button("⟳ Try again").clicked() {
+                        action = Some(0);
+                    }
+                    if fsutil::parent_dir(&self.path).is_some() && ui.button("⏶ Parent folder").clicked() {
+                        action = Some(1);
+                    }
+                    if ui
+                        .button("Open in Explorer")
+                        .on_hover_text("Explorer can ask for permission or a network sign-in")
+                        .clicked()
+                    {
+                        action = Some(2);
+                    }
+                });
+            });
+        });
+        match action {
+            Some(0) => self.reload(),
+            Some(1) => self.up(),
+            Some(2) => {
+                let _ = std::process::Command::new("explorer").arg(fsutil::plain_path(&self.path)).spawn();
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows Explorer's right-click menu for `items` (empty: the folder
+    /// background) after egui's own menu has gone.
+    fn request_shell_menu(&mut self, items: Vec<PathBuf>, extended: bool) {
+        self.shell_menu = Some(ShellMenu { items, extended, wait: 2 });
+        self.ctx.request_repaint();
+    }
+
+    /// Runs a waiting [`ShellMenu`] request once its frames are up.
+    fn poll_shell_menu(&mut self) {
+        let Some(req) = &mut self.shell_menu else { return };
+        if req.wait > 0 {
+            req.wait -= 1;
+            self.ctx.request_repaint();
+            return;
+        }
+        let req = self.shell_menu.take().unwrap();
+        match crate::shell::context_menu(&self.path, &req.items, req.extended) {
+            // Rename and delete stay in FileForge: in place, and undoable.
+            Ok(Some(verb)) if verb == "rename" => {
+                if let Some(pos) = req
+                    .items
+                    .first()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| self.visible_pos(&n.to_string_lossy()))
+                {
+                    self.start_rename(pos);
+                }
+            }
+            Ok(Some(verb)) if verb == "delete" => self.delete_selection(),
+            Ok(_) => {}
+            Err(e) => self.pending_status = Some(format!("The Windows menu is not available here: {e}")),
+        }
     }
 
     fn run_action(&mut self, pos: usize, a: CtxAction, cx: &mut ViewCtx<'_>) {
@@ -1663,8 +1901,13 @@ impl FilesView {
             CtxAction::CopyToLinked => self.transfer_to_linked(false),
             CtxAction::MoveToLinked => self.transfer_to_linked(true),
             CtxAction::Tags => self.open_tag_editor(),
-            CtxAction::Rename => self.rename = Some((e.name.clone(), e.name.clone(), false)),
+            CtxAction::Rename => self.start_rename(pos),
             CtxAction::Delete => self.delete_selection(),
+            CtxAction::ExtractHere => self.extract_here(&p),
+            CtxAction::ShellMenu => {
+                let extended = self.ctx.input(|i| i.modifiers.shift);
+                self.request_shell_menu(self.selected_paths(), extended);
+            }
             CtxAction::Favorite => cx.toggle_favorite(&dir),
             CtxAction::Reveal => {
                 let _ = std::process::Command::new("explorer")
@@ -1725,23 +1968,39 @@ enum CtxAction {
     Delete,
     Favorite,
     Reveal,
+    ExtractHere,
+    ShellMenu,
+}
+
+/// What was right-clicked, for [`item_menu`].
+#[derive(Clone, Copy)]
+struct ItemKind {
+    is_dir: bool,
+    /// A zip file (opened like a folder).
+    is_zip: bool,
+    /// Inside a zip file or a server's share list: nothing can change.
+    read_only: bool,
 }
 
 /// `linked`: name of the linked folder view's folder, if there is one.
 fn item_menu(
     ui: &mut egui::Ui,
-    is_dir: bool,
+    kind: ItemKind,
     sc: &Shortcuts,
     types: &[NewFileType],
     linked: Option<&str>,
     tags_on: bool,
 ) -> Option<CtxAction> {
     let s = |x: &str| x.to_string();
+    let writable = !kind.read_only;
     let mut items: Vec<Option<(String, String, CtxAction)>> = vec![Some((s("Open"), String::new(), CtxAction::Open))];
-    if is_dir {
+    if kind.is_dir || kind.is_zip {
         items.push(Some((s("Open in new tab"), String::new(), CtxAction::OpenNewTab)));
         items.push(Some((s("Open beside"), String::new(), CtxAction::OpenBeside)));
         items.push(Some((s("Add/remove favorite"), String::new(), CtxAction::Favorite)));
+    }
+    if kind.is_zip {
+        items.push(Some((s("Extract here"), String::new(), CtxAction::ExtractHere)));
     }
     items.extend([
         Some((s("Preview (linked)"), String::new(), CtxAction::Preview)),
@@ -1749,32 +2008,42 @@ fn item_menu(
         Some((s("Search here"), String::new(), CtxAction::SearchHere)),
         None,
         Some((s("Copy"), s("Ctrl+C"), CtxAction::Copy)),
-        Some((s("Cut"), s("Ctrl+X"), CtxAction::Cut)),
     ]);
+    if writable {
+        items.push(Some((s("Cut"), s("Ctrl+X"), CtxAction::Cut)));
+    }
     if let Some(name) = linked {
         items.push(Some((
             format!("Copy to “{name}”"),
             sc.hint(Action::CopyToLinked),
             CtxAction::CopyToLinked,
         )));
-        items.push(Some((
-            format!("Move to “{name}”"),
-            sc.hint(Action::MoveToLinked),
-            CtxAction::MoveToLinked,
-        )));
+        if writable {
+            items.push(Some((
+                format!("Move to “{name}”"),
+                sc.hint(Action::MoveToLinked),
+                CtxAction::MoveToLinked,
+            )));
+        }
     }
-    if tags_on {
+    if tags_on && writable {
         items.push(Some((s("Tags…"), sc.hint(Action::EditTags), CtxAction::Tags)));
     }
+    items.push(Some((s("Copy path"), String::new(), CtxAction::CopyPath)));
+    if writable {
+        items.push(Some((s("Rename"), sc.hint(Action::Rename), CtxAction::Rename)));
+        items.push(Some((s("Delete"), sc.hint(Action::Delete), CtxAction::Delete)));
+    }
     items.extend([
-        Some((s("Copy path"), String::new(), CtxAction::CopyPath)),
-        Some((s("Rename"), sc.hint(Action::Rename), CtxAction::Rename)),
-        Some((s("Delete"), sc.hint(Action::Delete), CtxAction::Delete)),
         None,
         Some((s("Show in Explorer"), String::new(), CtxAction::Reveal)),
+        Some((s("Show more options"), s("Shift+right-click"), CtxAction::ShellMenu)),
     ]);
-    let mut r = new_menu(ui, sc, types).map(CtxAction::New);
-    ui.separator();
+    let mut r = None;
+    if writable {
+        r = new_menu(ui, sc, types).map(CtxAction::New);
+        ui.separator();
+    }
     for item in items {
         match item {
             Some((label, hint, a)) => {
@@ -1817,6 +2086,15 @@ impl View for FilesView {
         }
         self.linked_target = cx.linked_folders.first().cloned();
         self.poll_loading();
+        if let Some(rx) = &self.watch_rx
+            && let Ok((path, w)) = rx.try_recv()
+        {
+            self.watch_rx = None;
+            if fsutil::same_path(&path, &self.path) {
+                self.watcher = Some(w);
+            }
+        }
+        self.poll_shell_menu();
         if let Some(rx) = &self.status_rx
             && let Ok(msg) = rx.try_recv()
         {
@@ -1843,14 +2121,33 @@ impl View for FilesView {
         let mut bg_action = None;
         let sc = cx.shortcuts;
         let mut bg_new: Option<NewItem> = None;
-        bg.context_menu(|ui| {
-            bg_new = new_menu(ui, sc, &cx.config.settings.new_file_types);
+        let read_only = self.read_only;
+        let shift_click = bg.secondary_clicked() && ui.input(|i| i.modifiers.shift);
+        if shift_click {
+            bg_action = Some(9);
+        }
+        let undo_label = undo::peek_label();
+        let menu = |ui: &mut egui::Ui| {
+            if !read_only {
+                bg_new = new_menu(ui, sc, &cx.config.settings.new_file_types);
+            }
             let has_clip = fsutil::clipboard().lock().unwrap().is_some();
             if ui
-                .add_enabled(has_clip, egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+                .add_enabled(has_clip && !read_only, egui::Button::new("Paste").shortcut_text("Ctrl+V"))
                 .clicked()
             {
                 bg_action = Some(1);
+                ui.close();
+            }
+            let undo_text = undo_label.clone().unwrap_or_else(|| "Undo".into());
+            if ui
+                .add_enabled(
+                    undo_label.is_some(),
+                    egui::Button::new(undo_text).shortcut_text(sc.hint(Action::Undo)),
+                )
+                .clicked()
+            {
+                bg_action = Some(8);
                 ui.close();
             }
             if ui.button("Terminal here").clicked() {
@@ -1869,7 +2166,7 @@ impl View for FilesView {
                 bg_action = Some(5);
                 ui.close();
             }
-            if cx.config.settings.tags_enabled {
+            if cx.config.settings.tags_enabled && !read_only {
                 ui.separator();
                 if ui.button("Tags of this folder…").clicked() {
                     bg_action = Some(6);
@@ -1877,15 +2174,23 @@ impl View for FilesView {
                 }
             }
             ui.separator();
-            if ui
-                .button(format!("Delete {} files here…", meta::FILE_NAME))
-                .on_hover_text("Find and delete FileForge's data files in this folder and all its subfolders (asks first)")
-                .clicked()
+            if !read_only
+                && ui
+                    .button(format!("Delete {} files here…", meta::FILE_NAME))
+                    .on_hover_text("Find and delete FileForge's data files in this folder and all its subfolders (asks first)")
+                    .clicked()
             {
                 bg_action = Some(7);
                 ui.close();
             }
-        });
+            if menu_item(ui, "Show more options", "Shift+right-click").clicked() {
+                bg_action = Some(9);
+                ui.close();
+            }
+        };
+        if !shift_click {
+            bg.context_menu(menu);
+        }
         match bg_new {
             Some(NewItem::Folder) => self.new_folder(),
             Some(NewItem::File(k)) => {
@@ -1910,15 +2215,18 @@ impl View for FilesView {
                 });
             }
             Some(7) => cx.clean_meta(&dir),
+            Some(8) => undo::undo_last(self.tags_on),
+            Some(9) => {
+                let extended = shift_click || ui.input(|i| i.modifiers.shift);
+                self.request_shell_menu(Vec::new(), extended);
+            }
             _ => {}
         }
 
         let status_h = 20.0;
         let table_h = (ui.available_height() - status_h - 4.0).max(40.0);
         let page = if let Some(err) = self.error.clone() {
-            ui.allocate_ui(egui::vec2(ui.available_width(), table_h), |ui| {
-                ui.centered_and_justified(|ui| ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {err}")));
-            });
+            self.error_panel(ui, &err, table_h);
             10
         } else {
             self.table(ui, cx, table_h).unwrap_or(10)

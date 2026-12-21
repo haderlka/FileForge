@@ -45,10 +45,11 @@ pub enum Action {
     EditTags,
     CopyToLinked,
     MoveToLinked,
+    Undo,
 }
 
 impl Action {
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 23] = [
         Action::NewTab,
         Action::CloseTab,
         Action::NewTerminal,
@@ -71,6 +72,7 @@ impl Action {
         Action::EditTags,
         Action::CopyToLinked,
         Action::MoveToLinked,
+        Action::Undo,
     ];
 
     /// Key used in shortcuts.json.
@@ -98,6 +100,7 @@ impl Action {
             Action::EditTags => "edit_tags",
             Action::CopyToLinked => "copy_to_linked_view",
             Action::MoveToLinked => "move_to_linked_view",
+            Action::Undo => "undo",
         }
     }
 
@@ -125,6 +128,7 @@ impl Action {
             Action::EditTags => "Tags of selected items",
             Action::CopyToLinked => "Copy to linked folder view",
             Action::MoveToLinked => "Move to linked folder view",
+            Action::Undo => "Undo last file operation",
         }
     }
 
@@ -167,6 +171,7 @@ impl Action {
             Action::EditTags => &["Ctrl+Shift+T"],
             Action::CopyToLinked => &["Ctrl+Shift+C"],
             Action::MoveToLinked => &["Ctrl+Shift+M"],
+            Action::Undo => &["Ctrl+Z"],
         }
     }
 }

@@ -130,6 +130,8 @@
       <div class="card"><h3>🔍 Fast search</h3><p>A parallel search that streams results while it runs, with filters like <code>ext:md</code>.</p></div>
       <div class="card"><h3>⇄ Drag, copy, move</h3><p>Drag and drop between views, or copy and move to the linked view with one shortcut.</p></div>
       <div class="card"><h3>⌨ Your shortcuts</h3><p>Every shortcut can be changed in the app or in a plain JSON file.</p></div>
+      <div class="card"><h3>↶ Undo everything</h3><p><kbd>Ctrl+Z</kbd> undoes copies, moves, renames and deletes. Nothing is lost: it all goes through the Recycle Bin.</p></div>
+      <div class="card"><h3>📦 Zip files as folders</h3><p>Open a zip like a folder, preview and open what's inside, and copy or drag items out to extract them.</p></div>
       <div class="card"><h3>🏷 Tags that travel</h3><p>Tag files and folders. Tags are kept next to them, so copies and backups keep them. Off by default.</p></div>
     </div>
   </div>
@@ -172,6 +174,7 @@
         <h3>The right-click menu</h3>
         <p>Open, preview, open a terminal or a search in this folder, copy, cut, rename, delete to the Recycle Bin, copy the path or show the file in Explorer.</p>
         <p>When the view is linked to another folder view, the menu offers <b>Copy to</b> and <b>Move to</b> that folder by name.</p>
+        <p><b>Show more options</b> (or <kbd>Shift</kbd>+right-click) opens Explorer's own menu, with <i>Open with</i>, <i>Send to</i>, <i>Properties</i> and everything other programs added, such as 7-Zip or your antivirus.</p>
       </div>
       <img class="shot" src="img/context-menu.png" width="430" height="545" alt="Right-click menu with Copy to Photos and Move to Photos" loading="lazy" style="max-width:430px;justify-self:center">
     </div>
@@ -208,7 +211,9 @@
           <li>On the same drive it moves, across drives it copies, like Explorer.</li>
           <li>Hold <kbd>Ctrl</kbd> to copy or <kbd>Shift</kbd> to move. <kbd>Esc</kbd> cancels.</li>
           <li>If an item with the same name is already there, FileForge asks: <b>replace</b> it (folders are merged), <b>keep both</b> (the new one gets a name like <i>x - Copy.txt</i>) or <b>skip</b> it. With several clashes, <b>Let me decide for each item</b> compares each pair by size and date, and you tick which to keep.</li>
-          <li>Copies and moves run in the background, so the window stays responsive.</li>
+          <li>Copies and moves run in the background. Anything that takes longer than a moment shows a progress window with speed, time left, <b>Pause</b> and <b>Cancel</b>.</li>
+          <li>Replaced files go to the Recycle Bin first, so <kbd>Ctrl+Z</kbd> can bring them back.</li>
+          <li>If Windows refuses because you lack permission, the progress window offers <b>Retry with administrator rights</b>, like Explorer.</li>
         </ul>
       </div>
       <img class="shot" src="img/drag-and-drop.png" width="1600" height="840" alt="Dragging wallpaper.jpg onto the Photos folder view, with a 'Move to Photos' label" loading="lazy">
@@ -290,6 +295,7 @@
         <tr><td>Refresh</td><td><kbd>F5</kbd></td></tr>
         <tr><td>Rename</td><td><kbd>F2</kbd></td></tr>
         <tr><td>Delete (Recycle Bin)</td><td><kbd>Delete</kbd></td></tr>
+        <tr><td>Undo last file operation</td><td><kbd>Ctrl+Z</kbd></td></tr>
         <tr><td>Select all</td><td><kbd>Ctrl+A</kbd></td></tr>
         <tr><td>Edit path</td><td><kbd>Ctrl+L</kbd></td></tr>
         <tr><td>New folder</td><td><kbd>Ctrl+Shift+N</kbd></td></tr>
@@ -382,6 +388,8 @@ cargo run --release</code></pre>
     <h2>FAQ</h2>
     <details><summary>Does it replace Explorer?</summary><p>No. It runs alongside it and doesn't change any system setting. <b>Show in Explorer</b> in the right-click menu takes you there when you need it.</p></details>
     <details><summary>Why doesn't my HEIC or AVIF photo show?</summary><p>FileForge uses Windows' own decoders for those formats. Install the free <i>HEIF Image Extensions</i> or <i>AV1 Video Extension</i> from the Microsoft Store; most PCs already have them.</p></details>
+    <details><summary>Can I open network shares?</summary><p>Yes: type <code>\\server\share</code> in the address bar, or just <code>\\server</code> to see a computer's shared folders. Mapped network drives are listed in the sidebar even while their server is offline, and a slow or offline share never freezes the window. Network drives have no Recycle Bin, so deleting there asks once more and can't be undone.</p></details>
+    <details><summary>Does it handle paths longer than 260 characters?</summary><p>Yes. Copying, moving and listing work with long paths. Some Windows parts (the right-click menu, opening files in other apps) need long paths turned on in Windows: Group Policy <i>Enable Win32 long paths</i>, or <code>LongPathsEnabled</code> in the registry.</p></details>
     <details><summary>Does search use an index?</summary><p>Not yet. Searching a folder tree is fast without one because the search runs in parallel. An index for instant whole-disk search is planned.</p></details>
     <details><summary>Can I add my own views?</summary><p>Yes, every pane is a plugin built on the same API as the built-in views. See the <a href="https://github.com/haderlka/FileForge#plugins">Plugins section</a> of the README.</p></details>
     <details><summary>Where are my tags stored?</summary><p>In a hidden <code>.fileforge.json</code> in each folder that has tagged items; a folder's own tags in one inside that folder. Nothing is written while tags are off. Files that other programs move to another folder lose their tags.</p></details>
