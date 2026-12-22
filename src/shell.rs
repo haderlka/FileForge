@@ -74,7 +74,7 @@ pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
 }
 
-fn main_window() -> isize {
+pub(crate) fn main_window() -> isize {
     MAIN_HWND.load(Ordering::Relaxed)
 }
 

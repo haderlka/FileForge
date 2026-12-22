@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clip;
 mod config;
 mod fsutil;
 mod jobs;
@@ -36,6 +37,8 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport,
+        // On Windows, clip.rs handles Ctrl+C, X and V: egui would ignore Ctrl+V for files.
+        clipboard_shortcuts: cfg!(not(windows)),
         ..Default::default()
     };
     eframe::run_native(

@@ -1215,6 +1215,11 @@ impl TabViewer for Viewer<'_> {
 }
 
 impl eframe::App for FileForgeApp {
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::clip::translate_keys(&mut raw_input.events);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Keep the Windows title bar in step with the theme. winit paints it in

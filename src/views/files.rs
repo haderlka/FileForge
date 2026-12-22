@@ -6,6 +6,7 @@
 //! * If the current folder vanishes, the view walks up to the nearest
 //!   existing parent instead of breaking.
 
+use crate::clip;
 use crate::config::{ColumnId, Columns, NewFileType};
 use crate::fsutil::{self, Entry};
 use crate::meta::{self, FolderMeta};
@@ -135,7 +136,7 @@ struct PendingTransfer {
     /// The clashing names.
     names: Vec<String>,
     /// Pasted after Cut: empty the clipboard once it runs.
-    clear_clip: bool,
+    clear_clip: Option<clip::FileClip>,
     /// "Decide for each item": one row per clashing name.
     per_item: Option<Vec<ClashRow>>,
 }
@@ -786,39 +787,23 @@ impl FilesView {
         if paths.is_empty() {
             return;
         }
-        let text = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
-        self.ctx.copy_text(text);
         let n = paths.len();
-        *fsutil::clipboard().lock().unwrap() = Some(fsutil::FileClip { paths, cut });
-        self.pending_status = Some(format!("{} {n} item(s)", if cut { "Cut" } else { "Copied" }));
+        self.pending_status = Some(match clip::set(&self.ctx, paths, cut) {
+            Ok(true) => format!("{} {n} item(s)", if cut { "Cut" } else { "Copied" }),
+            Ok(false) => format!("Copied {n} item(s) from the zip file, to paste in FileForge"),
+            Err(e) => e,
+        });
     }
 
-    /// Paste the app clipboard; if the system clipboard holds paths from
-    /// elsewhere (e.g. "Copy as path"), paste those.
+    /// Paste files copied here, in Explorer or in another app, or paths copied
+    /// as text (e.g. "Copy as path").
     fn paste(&mut self, system_text: Option<&str>) {
-        let mut clip = fsutil::clipboard().lock().unwrap().clone();
-        if let Some(t) = system_text {
-            let ours = clip
-                .as_ref()
-                .map(|c| c.paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
-            if ours.as_deref() != Some(t.trim()) {
-                let paths: Vec<PathBuf> = t
-                    .lines()
-                    .map(|l| PathBuf::from(l.trim().trim_matches('"')))
-                    .filter(|p| p.is_absolute() && p.exists())
-                    .collect();
-                clip = if paths.is_empty() {
-                    None
-                } else {
-                    Some(fsutil::FileClip { paths, cut: false })
-                };
-            }
-        }
-        let Some(clip) = clip else { return };
+        let Some(clip) = clip::get(system_text) else { return };
         if self.refuse_read_only() {
             return;
         }
-        self.start_transfer(clip.paths, self.path.clone(), clip.cut, clip.cut);
+        let clear = clip.cut.then(|| clip.clone());
+        self.start_transfer(clip.paths, self.path.clone(), clip.cut, clear);
     }
 
     /// Copy or move the selection into the linked folder view's folder.
@@ -899,12 +884,12 @@ impl FilesView {
 
     /// Background copy/move with a status message when done.
     fn transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool) {
-        self.start_transfer(paths, target, cut, false);
+        self.start_transfer(paths, target, cut, None);
     }
 
     /// Runs the copy/move at once, or first asks what to do with items whose
     /// names are already in `target` (like Explorer).
-    fn start_transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool, clear_clip: bool) {
+    fn start_transfer(&mut self, paths: Vec<PathBuf>, target: PathBuf, cut: bool, clear_clip: Option<clip::FileClip>) {
         let p = PendingTransfer {
             names: fsutil::conflicts(&paths, &target),
             paths,
@@ -921,8 +906,8 @@ impl FilesView {
     }
 
     fn run_transfer(&mut self, p: PendingTransfer, choices: HashMap<String, fsutil::Conflict>) {
-        if p.clear_clip {
-            *fsutil::clipboard().lock().unwrap() = None;
+        if let Some(c) = &p.clear_clip {
+            clip::clear_after_move(c);
         }
         let done = self.start_status_job();
         fsutil::paste_into(p.paths, p.target, p.cut, self.tags_on, choices, done);
@@ -2131,7 +2116,7 @@ impl View for FilesView {
             if !read_only {
                 bg_new = new_menu(ui, sc, &cx.config.settings.new_file_types);
             }
-            let has_clip = fsutil::clipboard().lock().unwrap().is_some();
+            let has_clip = clip::can_paste();
             if ui
                 .add_enabled(has_clip && !read_only, egui::Button::new("Paste").shortcut_text("Ctrl+V"))
                 .clicked()

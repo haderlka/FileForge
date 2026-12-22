@@ -68,6 +68,7 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
   * search → file view: selecting a hit reveals it in the linked file view
 * **Undo** (Ctrl+Z in a file view, or **Undo …** in the folder's right-click menu): undoes copies, moves, renames, new files and folders, and deletes, one step at a time, across all views. Nothing is deleted for good along the way: deleted items come back from the Recycle Bin, undone copies and new items go to it, and files that a copy **replaced** were moved to the Recycle Bin first, so undo restores them too. Operations done with administrator rights (see below) are left to Explorer's own undo.
 * **Progress window** for copies, moves, deletes and undo that take longer than half a second: bytes and files done, speed, time left, the current file, **Pause** and **Cancel** (stops after the current file; what is done so far can be undone). Copies use Windows' `CopyFileExW`, so attributes and dates are kept like in Explorer. A job that ends with problems stays in the window with its errors and, where it helps, **Retry with administrator rights** (hands the failed items to Windows' own copy engine, which asks for permission like Explorer) or, on network drives, which have no Recycle Bin, **Delete permanently…** (needs a second click).
+* **Copy, cut and paste with other apps**: files copied or cut in FileForge can be pasted in Explorer, mail and chat apps, and the other way round. Paths copied as text ("Copy as path") can be pasted as files too. Items inside a zip can only be pasted within FileForge.
 * **Explorer's right-click menu**: **Show more options** at the bottom of the right-click menu, or **Shift+right-click**, opens the real Windows menu for the selected items or the folder background, with *Open with*, *Send to*, *Properties* and whatever other programs added (7-Zip, Git, antivirus, …). Shift adds the extended entries like Explorer. *Rename* and *Delete* chosen there are done by FileForge, so they work in place and can be undone.
 * **Zip files open like folders** (double-click or Enter; read-only, Deflate, Deflate64 and stored entries): browse them with the usual columns, preview and open files inside (they are extracted to `%TEMP%\FileForge\zip\` first), and copy, drag or **Extract here** to get items out; extracting can be undone. Renaming, deleting or adding inside a zip is refused with a hint. Entry names that are absolute or contain `..` are skipped, so an archive can't write outside the destination.
 * **Network shares and long paths**: `\\server\share` paths work everywhere, `\\server` lists a computer's shared folders, and the parent of a share is its computer. Mapped network drives show in the sidebar with their share name, even while offline. Listing, watching and checking folders happen off the UI thread, so a slow or dead network drive never freezes the window. Paths longer than 260 characters work for listing, copying and moving (the exe is `longPathAware`; for other programs and the shell menu, turn on *Enable Win32 long paths* in Windows).
@@ -150,6 +151,7 @@ src/
   new_types_editor.rs  settings section for the New ▸ file types
   meta.rs        per-folder .fileforge.json (tags), kept in step with file operations
   fsutil.rs      listing, formatting, paths (network, long), background copy/move/trash
+  clip.rs        files on the system clipboard (copy, cut and paste with other apps)
   jobs.rs        progress of long file operations + the progress window
   undo.rs        the app-wide undo stack (Ctrl+Z)
   zipfs.rs       browsing and extracting zip files
@@ -169,7 +171,7 @@ The site at <https://haderlka.github.io/FileForge/> is the plain HTML page in `d
 
 ## Known gaps / next steps
 
-* Copy/paste interop with Explorer uses paths as text (works for "Copy as path"); native `CF_HDROP` file clipboard and drag & drop to/from Explorer are next. Until then, *Copy* and *Paste* in Explorer's menu (Show more options) exchange files with Explorer.
+* Drag & drop to and from Explorer and other apps (copy and paste already works). Email attachments copied in Outlook and files copied inside Explorer's own zip view can't be pasted yet, because they are not files on disk.
 * Undo has no redo yet. Zip files are read-only (no adding or deleting inside them), and zips inside zips open in the app Windows has for them.
 * Terminal: no mouse text selection yet (Ctrl+V paste works; Ctrl+C sends interrupt).
 * Real Windows shell icons and thumbnails (currently emoji icons).

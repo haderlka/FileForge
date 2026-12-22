@@ -413,19 +413,8 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// In-app file clipboard + background operations
+// Background operations
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-pub struct FileClip {
-    pub paths: Vec<PathBuf>,
-    pub cut: bool,
-}
-
-pub fn clipboard() -> &'static Mutex<Option<FileClip>> {
-    static C: OnceLock<Mutex<Option<FileClip>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
-}
 
 /// Picks a free name in `dir` like Explorer ("x - Copy", "x - Copy (2)").
 pub fn unique_target(dir: &Path, name: &str) -> PathBuf {
