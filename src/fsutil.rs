@@ -412,6 +412,13 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
+/// Like [`same_path`], but asks the file system when the texts differ: a folder
+/// can be reached by its short name (`C:\Users\RUNNER~1`), a mapped drive or a
+/// link. Slower, so only for the few candidates of an operation.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    same_path(a, b) || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if same_path(&a, &b))
+}
+
 // ---------------------------------------------------------------------------
 // Background operations
 // ---------------------------------------------------------------------------
@@ -996,7 +1003,7 @@ pub(crate) fn restore_from_trash(paths: &[PathBuf], at: SystemTime) -> Vec<Strin
                 let (parent, name) = (p.parent()?, p.file_name()?);
                 items
                     .iter()
-                    .filter(|it| it.time_deleted >= since && it.name == name && same_path(&it.original_parent, parent))
+                    .filter(|it| it.time_deleted >= since && it.name == name && same_folder(&it.original_parent, parent))
                     .max_by_key(|it| it.time_deleted)
                     .cloned()
             })
@@ -1276,18 +1283,41 @@ mod tests {
 
     /// Empties what the tests under `root` put in the Recycle Bin.
     fn purge_from_bin(root: &Path) {
+        // The bin records long names; the temp folder can be a short one.
+        let root = plain_path(&fs::canonicalize(root).unwrap());
         let mine: Vec<_> = trash::os_limited::list()
             .unwrap_or_default()
             .into_iter()
-            .filter(|i| plain_path(&i.original_parent).starts_with(root))
+            .filter(|i| plain_path(&i.original_parent).starts_with(&root))
             .collect();
         let _ = trash::os_limited::purge_all(mine);
     }
 
     #[test]
     fn undo_brings_back_replaced_and_deleted_files() {
-        use crate::undo::{Undo, run};
         let root = std::env::temp_dir().join(format!("ff_undo_bin_{}", std::process::id()));
+        check_undo_from_bin(root);
+    }
+
+    /// The Recycle Bin records long names, also for a folder opened by its
+    /// short one (GitHub's runners have such a temp folder: `RUNNER~1`).
+    #[cfg(windows)]
+    #[test]
+    fn undo_works_in_a_folder_opened_by_its_short_name() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let long = std::env::temp_dir().join(format!("ff_undo_short_name_{}", std::process::id()));
+        fs::create_dir_all(&long).unwrap();
+        let wide: Vec<u16> = long.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = [0u16; 1024];
+        let n = unsafe { windows::Win32::Storage::FileSystem::GetShortPathNameW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut buf)) };
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n as usize]));
+        assert!(same_folder(&short, &long));
+        assert!(!same_folder(&short, &std::env::temp_dir()));
+        check_undo_from_bin(short);
+    }
+
+    fn check_undo_from_bin(root: PathBuf) {
+        use crate::undo::{Undo, run};
         let _ = fs::remove_dir_all(&root);
         let (src, dst) = (root.join("src"), root.join("dst"));
         fs::create_dir_all(&src).unwrap();
