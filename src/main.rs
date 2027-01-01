@@ -22,7 +22,7 @@ fn main() -> eframe::Result {
 
     // Reopen the window where it was, at the size it had.
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("FileForge")
+        .with_title(concat!("FileForge ", env!("CARGO_PKG_VERSION")))
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([480.0, 320.0])
         .with_icon(app::app_icon(true));

@@ -125,10 +125,11 @@
     <div class="grid">
       <div class="card"><h3>▦ Any layout</h3><p>1 to 4 panes in one click, or drag any tab to any edge to split. Every pane has its own tabs.</p></div>
       <div class="card"><h3>🔗 Linked views</h3><p>Link a folder to a preview, a terminal or another folder. What the link does depends on the two views.</p></div>
-      <div class="card"><h3>▶ Terminals inside</h3><p>PowerShell, cmd and Git Bash in a pane, following the folder you're in and back.</p></div>
+      <div class="card"><h3>▶ Terminals inside</h3><p>PowerShell, cmd, Git Bash and WSL in a pane, following the folder you're in and back.</p></div>
       <div class="card"><h3>👁 Rich preview</h3><p>Pictures with zoom and pan, PDFs, rendered Markdown, text and code.</p></div>
       <div class="card"><h3>🔍 Fast search</h3><p>A parallel search that streams results while it runs, with filters like <code>ext:md</code>.</p></div>
       <div class="card"><h3>⇄ Drag, copy, move</h3><p>Drag and drop between views, or copy and move to the linked view with one shortcut.</p></div>
+      <div class="card"><h3>📋 Paste anywhere</h3><p>Copy or cut files here and paste them in Explorer, mail or chat apps, and the other way round.</p></div>
       <div class="card"><h3>⌨ Your shortcuts</h3><p>Every shortcut can be changed in the app or in a plain JSON file.</p></div>
       <div class="card"><h3>↶ Undo everything</h3><p><kbd>Ctrl+Z</kbd> undoes copies, moves, renames and deletes. Nothing is lost: it all goes through the Recycle Bin.</p></div>
       <div class="card"><h3>📦 Zip files as folders</h3><p>Open a zip like a folder, preview and open what's inside, and copy or drag items out to extract them.</p></div>
@@ -147,9 +148,9 @@
         <h3>Panes, tabs and views</h3>
         <p>The window is split into panes, and each pane holds tabs. Each tab is a <em>view</em>: a folder, a preview, a terminal or a search.</p>
         <ul>
-          <li>Pick 1, 2, 3 or 4 panes from the <b>Layout</b> buttons in the toolbar (<kbd>Ctrl+Alt+1</kbd>…<kbd>4</kbd>).</li>
+          <li>Pick 1, 2, 3 or 4 panes from <b>FileForge ▾ → Layout</b> (<kbd>Ctrl+Alt+1</kbd>…<kbd>4</kbd>).</li>
           <li>Drag a tab onto the edge of any pane to split it there, or onto another tab bar to move it.</li>
-          <li><b>+ Add view</b> or the <b>+</b> at the end of a tab bar opens a new view. <kbd>Ctrl+T</kbd> opens a folder, <kbd>Ctrl+W</kbd> closes the tab.</li>
+          <li>The <b>+</b> at the end of a tab bar opens a new view. <kbd>Ctrl+T</kbd> opens a folder, <kbd>Ctrl+W</kbd> closes the tab.</li>
           <li>On the next start FileForge reopens your panes, tabs and folders.</li>
         </ul>
       </div>
@@ -175,8 +176,9 @@
         <p>Open, preview, open a terminal or a search in this folder, copy, cut, rename, delete to the Recycle Bin, copy the path or show the file in Explorer.</p>
         <p>When the view is linked to another folder view, the menu offers <b>Copy to</b> and <b>Move to</b> that folder by name.</p>
         <p><b>Show more options</b> (or <kbd>Shift</kbd>+right-click) opens Explorer's own menu, with <i>Open with</i>, <i>Send to</i>, <i>Properties</i> and everything other programs added, such as 7-Zip or your antivirus.</p>
+        <p><b>Copy</b>, <b>Cut</b> and paste (<kbd>Ctrl+C</kbd>/<kbd>X</kbd>/<kbd>V</kbd>) work with Explorer and other apps in both directions. Paths copied as text can be pasted as files too. Items inside a zip can only be pasted within FileForge.</p>
       </div>
-      <img class="shot" src="img/context-menu.png" width="430" height="545" alt="Right-click menu with Copy to Photos and Move to Photos" loading="lazy" style="max-width:430px;justify-self:center">
+      <img class="shot" src="img/context-menu.png" width="475" height="585" alt="Right-click menu with Copy to Photos, Move to Photos and Show more options" loading="lazy" style="max-width:475px;justify-self:center">
     </div>
 
     <div class="feature narrow-img flip">
@@ -185,7 +187,7 @@
         <p><b>New ▸</b> creates a folder or a new file of a common type. The new item gets a free name (it never overwrites anything) and is ready to rename.</p>
         <p>The list is yours: see <a href="#new-file-types">New file types</a> below.</p>
       </div>
-      <img class="shot" src="img/new-menu.png" width="655" height="545" alt="The New submenu with Folder, Text document, Markdown, JSON and more" loading="lazy" style="max-width:655px;justify-self:center">
+      <img class="shot" src="img/new-menu.png" width="715" height="585" alt="The New submenu with Folder, Text document, Markdown, JSON and more" loading="lazy" style="max-width:715px;justify-self:center">
     </div>
 
     <div class="feature" id="linked">
@@ -264,7 +266,7 @@
     <div class="feature">
       <div class="text">
         <h3>Terminals</h3>
-        <p>Every shell FileForge finds gets an entry: Windows PowerShell, PowerShell 7, Command Prompt and Git Bash. Pick the default one in <a href="#settings">Settings</a>.</p>
+        <p>Every shell FileForge finds gets an entry: Windows PowerShell, PowerShell 7, Command Prompt, Git Bash and WSL. Pick the default one in <a href="#settings">Settings</a>.</p>
         <p>Linked to a folder view, the terminal and the folder follow each other. Your own prompt and profile are kept.</p>
         <p class="muted"><kbd>Ctrl+`</kbd> opens a new terminal. A– / A+ change the font size.</p>
       </div>
@@ -340,7 +342,7 @@
         <p>Click <b>+</b> next to an action and press the keys. ✕ removes a binding; an action can have several. <b>Reset all to defaults</b> brings back the defaults.</p>
         <p>The bindings live in <code>shortcuts.json</code>. You can edit that file by hand too: changes are picked up while FileForge runs. An action you leave out keeps its default, and an empty list (<code>"refresh": []</code>) turns it off.</p>
       </div>
-      <img class="shot" src="img/shortcuts.png" width="700" height="850" alt="The keyboard shortcuts editor" loading="lazy" style="max-width:700px;justify-self:center">
+      <img class="shot" src="img/shortcuts.png" width="820" height="800" alt="Keyboard Shortcuts in the Settings tab" loading="lazy" style="max-width:820px;justify-self:center">
     </div>
 
     <div class="feature narrow-img flip" id="new-file-types">
@@ -353,7 +355,7 @@
           <li>A ⚠ marks entries with a problem, such as a name with characters Windows doesn't allow.</li>
         </ul>
       </div>
-      <img class="shot" src="img/new-file-types.png" width="972" height="825" alt="The New file types editor with the HTML page entry expanded" loading="lazy">
+      <img class="shot" src="img/new-file-types.png" width="850" height="800" alt="New File Types in the Settings tab with the HTML page entry expanded" loading="lazy">
     </div>
 
     <h3>Where settings are stored</h3>

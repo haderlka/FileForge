@@ -58,7 +58,7 @@ If the tag and `Cargo.toml` disagree, the release fails before building. Delete 
 
 ## Features
 
-* **Layouts**: 1 / 2 / 3 / 4 panes from the toolbar (Ctrl+Alt+1…4), or drag any tab to any edge to split freely. Every pane has tabs (`+` button, Ctrl+T, Ctrl+W).
+* **Layouts**: 1 / 2 / 3 / 4 panes from **FileForge ▾ → Layout** (Ctrl+Alt+1…4), or drag any tab to any edge to split freely. Every pane has tabs (`+` button, Ctrl+T, Ctrl+W).
 * **View types**: Files, Preview (text, rendered Markdown, PDF, images, folder summary), Terminal (one entry per detected shell), Search.
 * **Preview**: pictures with zoom (mouse wheel), pan (drag), Fit / 1:1 and double-click to toggle. Photos are turned upright, and besides PNG, JPEG, GIF, BMP, WebP and ICO it shows everything Windows' own decoders can: TIFF, HEIC/HEIF, AVIF, JPEG XR and camera RAW (HEIC/AVIF need Microsoft's free Store extensions, which most PCs have). Markdown is rendered (`</>` shows the source). PDFs use the renderer built into Windows 10/11, so nothing extra is installed; only the pages on screen are rendered, so large PDFs open instantly.
 * **Linked views**: give views the same link colour (🔗 button or right-click a tab). What a link does depends on the two views:

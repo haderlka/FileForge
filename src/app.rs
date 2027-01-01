@@ -775,32 +775,6 @@ impl FileForgeApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.menu_button(RichText::new("FileForge ▾").strong(), |ui| self.app_menu(ui));
-            ui.separator();
-            ui.label(RichText::new("Layout").weak());
-            for (n, label, tip) in [
-                (1, "▣", "One pane"),
-                (2, "◫", "Two side by side"),
-                (3, "◧", "Three"),
-                (4, "⊞", "Four, 2×2"),
-            ] {
-                if ui.button(label).on_hover_text(tip).clicked() {
-                    self.apply_layout(n);
-                }
-            }
-            ui.separator();
-            let variants: Vec<(String, String, Option<String>)> = self
-                .registry
-                .all()
-                .flat_map(|f| f.variants().into_iter().map(move |(l, e)| (l, f.kind().to_string(), e)))
-                .collect();
-            ui.menu_button("➕ Add view", |ui| {
-                for (label, kind, extra) in &variants {
-                    if ui.button(label).clicked() {
-                        self.open_in_focused(kind, extra.clone());
-                        ui.close();
-                    }
-                }
-            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let hint = self.shortcuts.hint(Action::OpenSettings);
                 if ui
@@ -844,6 +818,20 @@ impl FileForgeApp {
             ui.close();
         }
         ui.separator();
+        ui.menu_button("◫ Layout", |ui| {
+            for (n, label, action) in [
+                (1, "▣ One pane", Action::Layout1),
+                (2, "◫ Two side by side", Action::Layout2),
+                (3, "◧ Three", Action::Layout3),
+                (4, "⊞ Four, 2×2", Action::Layout4),
+            ] {
+                let hint = self.shortcuts.hint(action);
+                if ui.add(egui::Button::new(label).shortcut_text(hint)).clicked() {
+                    self.apply_layout(n);
+                    ui.close();
+                }
+            }
+        });
         ui.menu_button("🎨 Color Theme", |ui| {
             let st = &mut self.config.settings;
             for (t, label) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
